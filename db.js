@@ -150,6 +150,8 @@ export async function saveNote(note) {
     duration: note.duration ?? 0,
     transcript: note.transcript || [],
     flags: note.flags || [],
+    userNotes: note.userNotes || '',
+    attachments: note.attachments || [],
     summary: note.summary || '',
     perfMetrics: note.perfMetrics || null,
     createdAt: note.createdAt || now,

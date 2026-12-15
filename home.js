@@ -29,7 +29,8 @@ const homeState = {
   folderSearchQuery: '',
   managingFolders: false,
   searchOpen: false,
-  searchQuery: ''
+  searchQuery: '',
+  newNoteSheetOpen: false
 };
 
 // ==================== 严格取自 Figma 的 SVG 图标库 ====================
@@ -53,8 +54,7 @@ const ICONS = {
   todoSquare: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 1.5H9.5C10.0523 1.5 10.5 1.94772 10.5 2.5V9.5C10.5 10.0523 10.0523 10.5 9.5 10.5H2.5C1.94772 10.5 1.5 10.0523 1.5 9.5V2.5C1.5 1.94772 1.94772 1.5 2.5 1.5Z" stroke-width="1.18" stroke-linecap="round" stroke-linejoin="round" stroke="#FF383C"/></svg>`,
   folderIcon: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 4.5C2 3.67157 2.67157 3 3.5 3H6.2C6.59782 3 6.97936 3.15804 7.26066 3.43934L8.32132 4.5H12.5C13.3284 4.5 14 5.17157 14 6V11.5C14 12.3284 13.3284 13 12.5 13H3.5C2.67157 13 2 12.3284 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 7H14" stroke="currentColor" stroke-width="1.3"/></svg>`,
   bottomRecord: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2C10.3431 2 9 3.34315 9 5V12C9 13.6569 10.3431 15 12 15C13.6569 15 15 13.6569 15 12V5C15 3.34315 13.6569 2 12 2Z" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 10V12C19 15.866 15.866 19 12 19C8.13401 19 5 15.866 5 12V10" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 19V22" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 22H16" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, 
-  bottomTemplate: `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.5 11.25L9 6.75L13.5 11.25" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="black"/></svg>`,
-  bottomQA: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M11.9166 9.20833C11.9166 9.49565 11.8025 9.7712 11.5993 9.97437C11.3962 10.1775 11.1206 10.2917 10.8333 10.2917H3.69848C3.41119 10.2917 3.13568 10.4059 2.93256 10.6091L1.73981 11.8018C1.68603 11.8556 1.61751 11.8922 1.54291 11.9071C1.46832 11.9219 1.391 11.9143 1.32073 11.8852C1.25046 11.8561 1.1904 11.8068 1.14814 11.7436C1.10588 11.6803 1.08332 11.606 1.08331 11.5299V2.70833C1.08331 2.42102 1.19745 2.14547 1.40061 1.9423C1.60378 1.73914 1.87933 1.625 2.16665 1.625H10.8333C11.1206 1.625 11.3962 1.73914 11.5993 1.9423C11.8025 2.14547 11.9166 2.42102 11.9166 2.70833V9.20833Z" fill="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="black"/></svg>`,
+  bottomNewNote: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 3V13M3 8H13" stroke="black" stroke-width="1.8" stroke-linecap="round"/></svg>`,  bottomQA: `<svg width="13" height="13" viewBox="0 0 13 13" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M11.9166 9.20833C11.9166 9.49565 11.8025 9.7712 11.5993 9.97437C11.3962 10.1775 11.1206 10.2917 10.8333 10.2917H3.69848C3.41119 10.2917 3.13568 10.4059 2.93256 10.6091L1.73981 11.8018C1.68603 11.8556 1.61751 11.8922 1.54291 11.9071C1.46832 11.9219 1.391 11.9143 1.32073 11.8852C1.25046 11.8561 1.1904 11.8068 1.14814 11.7436C1.10588 11.6803 1.08332 11.606 1.08331 11.5299V2.70833C1.08331 2.42102 1.19745 2.14547 1.40061 1.9423C1.60378 1.73914 1.87933 1.625 2.16665 1.625H10.8333C11.1206 1.625 11.3962 1.73914 11.5993 1.9423C11.8025 2.14547 11.9166 2.42102 11.9166 2.70833V9.20833Z" fill="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="black"/></svg>`,
   // 7 种笔记卡片类型图标（完全取自 Figma）
   type_mic: `<svg width="17" height="17" viewBox="0 0 17 17" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.5 13.4584V15.5834" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/><path d="M13.4584 7.08337V8.50004C13.4584 9.81507 12.936 11.0762 12.0061 12.0061C11.0762 12.936 9.81505 13.4584 8.50002 13.4584C7.18499 13.4584 5.92382 12.936 4.99395 12.0061C4.06408 11.0762 3.54169 9.81507 3.54169 8.50004V7.08337" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/><path d="M8.5 1.41663C9.67361 1.41663 10.625 2.36802 10.625 3.54163V8.49996C10.625 9.67356 9.67361 10.625 8.5 10.625C7.32639 10.625 6.375 9.67356 6.375 8.49996V3.54163C6.375 2.36802 7.32639 1.41663 8.5 1.41663Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/></svg>`,
   type_pdf: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.00002 14.6667C3.6464 14.6667 3.30726 14.5262 3.05721 14.2762C2.80716 14.0261 2.66669 13.687 2.66669 13.3334V2.66671C2.66669 2.31309 2.80716 1.97395 3.05721 1.7239C3.30726 1.47385 3.6464 1.33338 4.00002 1.33338H9.33335C9.54439 1.33303 9.75341 1.37444 9.94837 1.45522C10.1433 1.536 10.3204 1.65455 10.4694 1.80404L12.8614 4.19604C13.0112 4.34505 13.1301 4.52227 13.2111 4.71748C13.2922 4.91269 13.3337 5.12202 13.3334 5.33338V13.3334C13.3334 13.687 13.1929 14.0261 12.9428 14.2762C12.6928 14.5262 12.3536 14.6667 12 14.6667H4.00002Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/><path d="M9.33331 1.33337V4.66671C9.33331 4.84352 9.40355 5.01309 9.52858 5.13811C9.6536 5.26314 9.82317 5.33337 9.99998 5.33337H13.3333" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/><path d="M8 8V12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/><path d="M10 10L8 8L6 10" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#9CA3AF"/></svg>`,
@@ -241,9 +241,9 @@ export async function renderHome(container, ctx) {
           <span class="shrink-0 flex items-center">${ICONS.bottomRecord}</span>
           <span class="text-black text-xs font-medium font-['Noto_Sans_SC'] leading-5">录音</span>
         </button>
-        <button id="btn-bottom-template" class="w-24 px-2.5 py-[5px] bg-white rounded-xl shadow-[0px_2px_8px_0px_rgba(0,0,0,0.08)] flex justify-center items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform">
-          <span class="shrink-0">${ICONS.bottomTemplate}</span>
-          <span class="text-stone-900 text-xs font-medium font-['Noto_Sans_SC'] leading-5">AI 模板</span>
+        <button id="btn-bottom-new-note" class="w-24 px-2.5 py-[5px] bg-white rounded-xl shadow-[0px_2px_8px_0px_rgba(0,0,0,0.08)] flex justify-center items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform">
+          <span class="shrink-0 flex items-center">${ICONS.bottomNewNote}</span>
+          <span class="text-stone-900 text-xs font-medium font-['Noto_Sans_SC'] leading-5">新笔记</span>
         </button>
         <button id="btn-bottom-qa" class="w-24 px-2.5 py-[5px] bg-white rounded-xl shadow-[0px_2px_8px_0px_rgba(0,0,0,0.08)] flex justify-center items-center gap-1.5 whitespace-nowrap active:scale-95 transition-transform">
           <span class="shrink-0">${ICONS.bottomQA}</span>
@@ -253,6 +253,7 @@ export async function renderHome(container, ctx) {
 
       <!-- 筛选下拉遮罩 + 一级/二级菜单（严格对齐图 2 & 图 3） -->
       ${homeState.dropdownOpen ? renderFilterDropdown(folders) : ''}
+      ${homeState.newNoteSheetOpen ? renderNewNoteSheet() : ''}
     </div>
   `;
 
@@ -418,6 +419,36 @@ function renderFilterDropdown(folders) {
 
 // ==================== 事件绑定 ====================
 
+function renderNewNoteSheet() {
+  const imageIcon = `<svg width="17" height="17" viewBox="0 0 17 17" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2.5" width="13" height="12" rx="2" stroke="#171717" stroke-width="1.6"/><circle cx="6" cy="6.2" r="1.2" fill="#171717"/><path d="M2.5 12L6.2 8.8L9.2 11.4L11.5 9.3L14.5 12" stroke="#171717" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const items = [
+    { key: 'camera', title: '拍照', desc: '使用相机添加照片', icon: ICONS.type_camera },
+    { key: 'pdf', title: '上传 PDF', desc: '从文件中附加文档', icon: ICONS.type_pdf },
+    { key: 'text', title: '文本', desc: '输入或粘贴文本以创建笔记', icon: ICONS.type_text },
+    { key: 'video', title: '使用 YouTube 视频', desc: '总结、转录 YouTube 视频', icon: ICONS.type_video },
+    { key: 'image', title: '上传图像', desc: '从照片库中选择', icon: imageIcon },
+    { key: 'audio', title: '上传音频', desc: '从您的设备添加音频文件', icon: ICONS.type_audio },
+    { key: 'link', title: '通过 URL 上传', desc: '网站、录音、PDF、图像文件', icon: ICONS.type_link }
+  ];
+
+  return `
+    <div id="new-note-backdrop" class="absolute inset-0 bg-black/25 z-40"></div>
+    <div class="absolute left-0 right-0 bottom-0 bg-white rounded-t-3xl pt-2.5 pb-6 px-5 z-50 shadow-2xl max-h-[78%] flex flex-col">
+      <div class="w-10 h-1 bg-neutral-300 rounded-full mx-auto mb-3 shrink-0"></div>
+      <div class="overflow-y-auto no-scrollbar divide-y divide-neutral-100">
+        ${items.map((item) => `
+          <button data-new-note-action="${item.key}" class="w-full py-3.5 flex items-center gap-3.5 text-left active:bg-neutral-50 transition-colors">
+            <span class="w-6 h-6 shrink-0 flex items-center justify-center opacity-85">${item.icon}</span>
+            <div class="flex-1 min-w-0">
+              <div class="text-sm font-bold text-neutral-900 leading-5">${item.title}</div>
+              <div class="text-xs text-neutral-400 mt-0.5 truncate">${item.desc}</div>
+            </div>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
 function bindHomeEvents(container, ctx, folders) {
   const { db, navigate, showToast, openDrawer, openDeviceModal } = ctx;
   const rerender = () => renderHome(container, ctx);
@@ -613,8 +644,45 @@ function bindHomeEvents(container, ctx, folders) {
   container.querySelector('#btn-bottom-record')?.addEventListener('click', () => {
     navigate('recording');
   });
-  container.querySelector('#btn-bottom-template')?.addEventListener('click', () => {
-    showToast('AI 模板将在笔记详情模块联动');
+  container.querySelector('#btn-bottom-new-note')?.addEventListener('click', () => {
+    homeState.newNoteSheetOpen = true;
+    homeState.dropdownOpen = false;
+    rerender();
+  });
+
+  container.querySelector('#new-note-backdrop')?.addEventListener('click', () => {
+    homeState.newNoteSheetOpen = false;
+    rerender();
+  });
+
+  container.querySelectorAll('[data-new-note-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const action = btn.dataset.newNoteAction;
+      homeState.newNoteSheetOpen = false;
+      await rerender();
+
+      if (action === 'audio') {
+        ctx.triggerAudioImport();
+        return;
+      }
+      if (action === 'text') {
+        const title = prompt('新建文本笔记标题：');
+        if (!title || !title.trim()) return;
+        const folderId = homeState.filterMode === 'folder' ? homeState.selectedFolderId : null;
+        await db.saveNote({ title: title.trim(), type: 'text', folderId });
+        showToast('已创建文本笔记');
+        rerender();
+        return;
+      }
+      const labelMap = {
+        camera: '拍照扫描',
+        pdf: '上传 PDF',
+        video: 'YouTube 视频导入',
+        image: '上传图像',
+        link: 'URL 导入'
+      };
+      showToast(`${labelMap[action] || '该导入方式'}将在后续轮次接入`);
+    });
   });
   container.querySelector('#btn-bottom-qa')?.addEventListener('click', () => {
     showToast('AI 问答将在笔记详情模块联动');
