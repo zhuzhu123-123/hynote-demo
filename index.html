@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>HyNote — AI Note & Study Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.loli.net" />
+  <link href="https://fonts.loli.net/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-neutral-200 flex items-center justify-center p-0 sm:p-4 select-none">
+
+  <!-- 1x Figma 移动端视口容器：严格保持 w-96 h-[874px] bg-neutral-100 -->
+  <div id="phone-shell" class="w-96 h-[874px] relative bg-neutral-100 overflow-hidden sm:rounded-[32px] sm:shadow-2xl">
+    <!-- 主页面挂载点 -->
+    <div id="app-root" class="w-full h-full relative"></div>
+
+    <!-- 全局 Toast -->
+    <div id="toast-container" class="pointer-events-none absolute left-1/2 bottom-16 -translate-x-1/2 z-50 transition-opacity duration-200 opacity-0">
+      <div id="toast-text" class="px-3.5 py-2 rounded-full bg-neutral-900/90 text-white text-xs font-medium whitespace-nowrap shadow-lg"></div>
+    </div>
+
+    <!-- 侧边抽屉（由顶栏左侧“右划”图标触发，不占用主页任何视觉空间） -->
+    <div id="drawer-backdrop" class="hidden absolute inset-0 bg-black/30 z-40 transition-opacity"></div>
+    <aside id="side-drawer" class="absolute top-0 left-0 h-full w-72 bg-white z-50 shadow-2xl transform -translate-x-full transition-transform duration-200 flex flex-col">
+      <div class="pt-14 pb-4 px-5 border-b border-gray-100 flex items-center justify-between">
+        <div>
+          <div class="text-base font-bold text-gray-900">HyNote 工作台</div>
+          <div class="text-[11px] text-gray-400 mt-0.5">纯前端 MVP · IndexedDB 持久化</div>
+        </div>
+        <button id="drawer-close-btn" class="w-7 h-7 rounded-full bg-neutral-100 flex items-center justify-center text-gray-600 text-sm">✕</button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-4 py-4 space-y-5 no-scrollbar">
+        <!-- 快捷采集测试 -->
+        <div class="space-y-2">
+          <div class="text-[11px] font-bold text-gray-400 px-1">音频采集与性能测试</div>
+          <button id="drawer-start-record" class="w-full px-3 py-2.5 rounded-xl bg-neutral-900 text-white text-xs font-bold flex items-center justify-between">
+            <span>开始实时录音</span>
+            <span class="text-[10px] opacity-75">进入录音页 →</span>
+          </button>
+          <button id="drawer-import-audio" class="w-full px-3 py-2.5 rounded-xl bg-neutral-100 hover:bg-neutral-200/70 text-gray-900 text-xs font-bold flex items-center justify-between">
+            <span>导入本地音频测试</span>
+            <span class="text-[10px] text-gray-500">支持 &lt;20m / 1h+</span>
+          </button>
+        </div>
+
+        <!-- 6 模块快速跳转检查 -->
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-bold text-gray-400 px-1">模块路由（开发调试）</div>
+          <div class="grid grid-cols-2 gap-1.5 text-xs">
+            <button data-nav="home" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-900 font-medium text-left">1. 主页</button>
+            <button data-nav="recording" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-600 font-medium text-left">2. 录音中</button>
+            <button data-nav="recording-result" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-600 font-medium text-left">3. 录音结果</button>
+            <button data-nav="note-detail" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-600 font-medium text-left">4. 笔记详情</button>
+            <button data-nav="todo-schedule" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-600 font-medium text-left">5. 待办日程</button>
+            <button data-nav="search-filter" class="px-2.5 py-2 rounded-lg bg-neutral-100 text-gray-600 font-medium text-left">6. 搜索筛选</button>
+          </div>
+        </div>
+
+        <!-- API 引擎配置 -->
+        <div class="space-y-2.5 pt-2 border-t border-gray-100">
+          <div class="text-[11px] font-bold text-gray-400 px-1">AI 引擎配置（仅存本地浏览器）</div>
+
+          <div>
+            <label class="block text-[11px] font-medium text-gray-600 mb-1">转录引擎 Provider</label>
+            <select id="cfg-provider" class="w-full h-8 px-2.5 rounded-lg border border-gray-200 text-xs bg-white text-gray-900 outline-none">
+              <option value="gemini">Gemini 直连（仅需免费 Gemini Key）</option>
+              <option value="groq">Groq Whisper 转录 + Gemini 总结</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-medium text-gray-600 mb-1">Gemini API Key</label>
+            <input id="cfg-gemini-key" type="password" placeholder="AIzaSy..." class="w-full h-8 px-2.5 rounded-lg border border-gray-200 text-xs outline-none focus:border-gray-900" />
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-medium text-gray-600 mb-1">Gemini 模型</label>
+            <input id="cfg-gemini-model" type="text" placeholder="gemini-2.5-flash" class="w-full h-8 px-2.5 rounded-lg border border-gray-200 text-xs outline-none focus:border-gray-900" />
+          </div>
+
+          <div id="cfg-groq-wrap">
+            <label class="block text-[11px] font-medium text-gray-600 mb-1">Groq API Key（预留切换）</label>
+            <input id="cfg-groq-key" type="password" placeholder="gsk_..." class="w-full h-8 px-2.5 rounded-lg border border-gray-200 text-xs outline-none focus:border-gray-900" />
+          </div>
+
+          <div class="flex gap-2">
+            <button id="cfg-save-btn" class="flex-1 h-8 rounded-lg bg-gray-900 text-white text-xs font-bold">保存配置</button>
+            <button id="cfg-test-btn" class="px-3 h-8 rounded-lg border border-gray-300 text-gray-800 text-xs font-medium">连通测试</button>
+          </div>
+          <div id="cfg-status-msg" class="text-[11px] text-gray-500 min-h-[16px]"></div>
+        </div>
+
+        <!-- IndexedDB 状态 -->
+        <div class="space-y-2 pt-2 border-t border-gray-100">
+          <div class="text-[11px] font-bold text-gray-400 px-1">IndexedDB 本地存储状态</div>
+          <div id="db-stats-box" class="p-2.5 rounded-xl bg-neutral-100 text-[11px] text-gray-600 leading-5">加载中...</div>
+          <button id="db-reset-btn" class="w-full h-8 rounded-lg border border-red-200 text-red-500 text-xs font-medium hover:bg-red-50">重置为 Figma 初始演示数据</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 添加自家硬件设备弹层（由顶栏“添加设备”胶囊触发） -->
+    <div id="device-modal" class="hidden absolute inset-0 z-50 bg-black/30 flex items-end justify-center">
+      <div class="w-full bg-white rounded-t-2xl p-5 pb-7 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-sm font-bold text-gray-900">连接附近的硬件</div>
+            <div class="text-[11px] text-gray-400 mt-0.5">请长按硬件电源键 3 秒，保持设备靠近手机</div>
+          </div>
+          <button id="device-modal-close" class="text-xs text-gray-400 px-2 py-1">关闭</button>
+        </div>
+
+        <div class="p-4 rounded-xl bg-neutral-100 flex flex-col items-center justify-center text-center gap-2">
+          <div class="w-9 h-9 rounded-full bg-white shadow-sm flex items-center justify-center">
+            <span class="w-2.5 h-2.5 rounded-full bg-neutral-900 animate-ping"></span>
+          </div>
+          <div class="text-xs font-bold text-gray-900">正在寻找附近的 HyNote 硬件...</div>
+          <div class="text-[11px] text-gray-500">支持蓝牙快速配对与录音自动同步</div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <button data-connect-device="HyNote Card" class="p-3 rounded-xl border border-gray-200 hover:border-gray-900 text-left transition-colors">
+            <div class="text-xs font-bold text-gray-900">HyNote Card</div>
+            <div class="text-[11px] text-gray-400 mt-0.5">磁吸卡片录音硬件</div>
+          </button>
+          <button data-connect-device="HyNote Pin" class="p-3 rounded-xl border border-gray-200 hover:border-gray-900 text-left transition-colors">
+            <div class="text-xs font-bold text-gray-900">HyNote Pin</div>
+            <div class="text-[11px] text-gray-400 mt-0.5">穿戴式拾音硬件</div>
+          </button>
+        </div>
+
+        <div class="text-[11px] text-gray-400 text-center">当前为 Web 端原型，点击硬件型号模拟连接状态</div>
+      </div>
+    </div>
+
+    <!-- 隐藏的本地音频文件选择器 -->
+    <input id="global-audio-input" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac,.flac" class="hidden" />
+  </div>
+
+  <script type="module">
+    import * as db from './db.js';
+    import * as api from './api.js';
+    import { renderHome } from './home.js';
+
+    const appRoot = document.getElementById('app-root');
+    const toastContainer = document.getElementById('toast-container');
+    const toastText = document.getElementById('toast-text');
+    let toastTimer = null;
+
+    // 其余 5 个独立页面模块映射（后续轮次新增对应 .js 文件后自动热加载）
+    const LAZY_MODULES = {
+      'recording': { file: './recording.js', exportName: 'renderRecording', label: '录音中' },
+      'recording-result': { file: './recording-result.js', exportName: 'renderRecordingResult', label: '录音结果' },
+      'note-detail': { file: './note-detail.js', exportName: 'renderNoteDetail', label: '笔记详情' },
+      'todo-schedule': { file: './todo-schedule.js', exportName: 'renderTodoSchedule', label: '待办日程' },
+      'search-filter': { file: './search-filter.js', exportName: 'renderSearchFilter', label: '搜索筛选' }
+    };
+
+    const routeState = {
+      route: 'home',
+      params: {}
+    };
+
+    function showToast(msg, duration = 2200) {
+      toastText.textContent = msg;
+      toastContainer.classList.remove('opacity-0');
+      toastContainer.classList.add('opacity-100');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastContainer.classList.remove('opacity-100');
+        toastContainer.classList.add('opacity-0');
+      }, duration);
+    }
+
+    // 占位页渲染（仅用于尚未开发的其余 5 页）
+    function renderPlaceholder(route, params) {
+      const meta = LAZY_MODULES[route] || { label: route, file: `${route}.js` };
+      const paramEntries = Object.entries(params || {});
+      appRoot.innerHTML = `
+        <div class="w-96 h-[874px] bg-neutral-100 flex flex-col">
+          <div class="h-16 px-5 pt-4 flex items-center justify-between text-neutral-800 text-base font-semibold">
+            <span>9:41</span>
+            <span class="text-xs text-gray-400 font-normal">占位模块</span>
+          </div>
+          <div class="h-11 px-4 flex items-center justify-between border-b border-gray-200/70">
+            <button id="ph-back-btn" class="w-8 h-8 flex items-center justify-start active:opacity-50" title="返回">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M15 18L9 12L15 6" stroke="#171717" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <div class="text-sm font-bold text-gray-900">${meta.label}</div>
+            <div class="w-8"></div>
+          </div>
+          <div class="flex-1 px-6 flex flex-col items-center justify-center text-center gap-3">
+            <div class="w-12 h-12 rounded-2xl bg-white shadow-sm outline outline-1 outline-gray-200 flex items-center justify-center text-lg font-bold text-gray-900">
+              ${meta.label.slice(0, 1)}
+            </div>
+            <div class="text-base font-bold text-gray-900">${meta.label}（待下一轮实现）</div>
+            <div class="text-xs text-gray-500 leading-5">
+              当前为跳转占位页面。<br/>
+              后续创建 <code class="px-1.5 py-0.5 bg-white rounded text-gray-800">${meta.file}</code> 后将自动挂载真实页面。
+            </div>
+            ${paramEntries.length ? `
+              <div class="w-full mt-2 p-3 bg-white rounded-xl outline outline-1 outline-gray-200 text-left text-xs text-gray-600 space-y-1">
+                <div class="font-bold text-gray-900">传入参数：</div>
+                ${paramEntries.map(([k, v]) => `<div><span class="text-gray-400">${k}:</span> ${String(v)}</div>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+      document.getElementById('ph-back-btn').addEventListener('click', () => navigate('home'));
+    }
+
+    async function navigate(route, params = {}) {
+      routeState.route = route;
+      routeState.params = params;
+      closeDrawer();
+      closeDeviceModal();
+
+      const ctx = {
+        db,
+        api,
+        navigate,
+        showToast,
+        openDrawer,
+        openDeviceModal,
+        triggerAudioImport,
+        params
+      };
+
+      if (route === 'home') {
+        await renderHome(appRoot, ctx);
+        return;
+      }
+
+      const modMeta = LAZY_MODULES[route];
+      if (!modMeta) {
+        await renderHome(appRoot, ctx);
+        return;
+      }
+
+      try {
+        const mod = await import(modMeta.file);
+        if (typeof mod[modMeta.exportName] === 'function') {
+          await mod[modMeta.exportName](appRoot, ctx);
+        } else {
+          renderPlaceholder(route, params);
+        }
+      } catch (_err) {
+        // 文件尚未创建时平滑回落到占位视图
+        renderPlaceholder(route, params);
+      }
+    }
+
+    // ---------- 侧边抽屉 & 配置管理 ----------
+    const drawerBackdrop = document.getElementById('drawer-backdrop');
+    const sideDrawer = document.getElementById('side-drawer');
+    const deviceModal = document.getElementById('device-modal');
+    const audioInput = document.getElementById('global-audio-input');
+
+    async function refreshDbStats() {
+      const stats = await db.getStorageStats();
+      const box = document.getElementById('db-stats-box');
+      box.innerHTML = `
+        笔记：<b>${stats.notesCount}</b> 条 · 文件夹：<b>${stats.foldersCount}</b> 个<br/>
+        待办：<b>${stats.todosCount}</b> 条 · 音频 Blob：<b>${stats.audioCount}</b> 个 (${stats.audioTotalMB} MB)
+      `;
+    }
+
+    function syncConfigForm() {
+      const cfg = api.getApiConfig();
+      document.getElementById('cfg-provider').value = cfg.provider;
+      document.getElementById('cfg-gemini-key').value = cfg.geminiKey || '';
+      document.getElementById('cfg-gemini-model').value = cfg.geminiModel || 'gemini-2.5-flash';
+      document.getElementById('cfg-groq-key').value = cfg.groqKey || '';
+      document.getElementById('cfg-status-msg').textContent = '';
+    }
+
+    function openDrawer() {
+      syncConfigForm();
+      refreshDbStats();
+      drawerBackdrop.classList.remove('hidden');
+      requestAnimationFrame(() => sideDrawer.classList.remove('-translate-x-full'));
+    }
+
+    function closeDrawer() {
+      sideDrawer.classList.add('-translate-x-full');
+      drawerBackdrop.classList.add('hidden');
+    }
+
+    function openDeviceModal() {
+      deviceModal.classList.remove('hidden');
+    }
+
+    function closeDeviceModal() {
+      deviceModal.classList.add('hidden');
+    }
+
+    function triggerAudioImport() {
+      audioInput.value = '';
+      audioInput.click();
+    }
+
+    document.getElementById('drawer-close-btn').addEventListener('click', closeDrawer);
+    drawerBackdrop.addEventListener('click', closeDrawer);
+    document.getElementById('device-modal-close').addEventListener('click', closeDeviceModal);
+    deviceModal.addEventListener('click', (e) => {
+      if (e.target === deviceModal) closeDeviceModal();
+    });
+
+    document.getElementById('drawer-start-record').addEventListener('click', () => navigate('recording'));
+    document.getElementById('drawer-import-audio').addEventListener('click', () => {
+      closeDrawer();
+      triggerAudioImport();
+    });
+    deviceModal.querySelectorAll('[data-connect-device]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.dataset.connectDevice;
+        closeDeviceModal();
+        showToast(`已连接硬件：${name}`);
+      });
+    });
+
+    sideDrawer.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => navigate(btn.dataset.nav));
+    });
+
+    document.getElementById('cfg-save-btn').addEventListener('click', () => {
+      const next = {
+        provider: document.getElementById('cfg-provider').value,
+        geminiKey: document.getElementById('cfg-gemini-key').value.trim(),
+        geminiModel: document.getElementById('cfg-gemini-model').value.trim() || 'gemini-2.5-flash',
+        groqKey: document.getElementById('cfg-groq-key').value.trim()
+      };
+      api.saveApiConfig(next);
+      document.getElementById('cfg-status-msg').textContent = '✓ 已保存到本地配置';
+      showToast('API 配置已保存');
+    });
+
+    document.getElementById('cfg-test-btn').addEventListener('click', async () => {
+      const msgEl = document.getElementById('cfg-status-msg');
+      msgEl.textContent = '正在测试连通性...';
+      const res = await api.testApiConnection();
+      msgEl.textContent = res.ok ? `✓ ${res.message}` : `✕ ${res.message}`;
+    });
+
+    document.getElementById('db-reset-btn').addEventListener('click', async () => {
+      if (!confirm('确定清空当前数据并重置为 Figma 初始演示数据？')) return;
+      await db.resetToSeedData();
+      await refreshDbStats();
+      showToast('已重置初始演示数据');
+      navigate('home');
+    });
+
+    // 本地音频文件真实写入 IndexedDB（支持短音频 <20m 与长音频 1h+）
+    audioInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
+      showToast(`正在写入 IndexedDB (${sizeMB} MB)...`, 3000);
+      const t0 = performance.now();
+      try {
+        const createdNote = await db.importLocalAudioFile(file);
+        const writeMs = Math.round(performance.now() - t0);
+        showToast(`音频已存入 (${sizeMB}MB, 写入 ${writeMs}ms)`, 2800);
+        await refreshDbStats();
+        if (routeState.route === 'home') {
+          await navigate('home');
+        } else {
+          await navigate('recording-result', { noteId: createdNote.id });
+        }
+      } catch (err) {
+        console.error(err);
+        showToast(`导入失败：${err.message}`, 3200);
+      }
+    });
+
+    // 启动初始化
+    async function bootstrap() {
+      await db.openDB();
+      await db.seedInitialDataIfEmpty();
+      await navigate('home');
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>
