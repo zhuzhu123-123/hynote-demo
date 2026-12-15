@@ -1,17 +1,15 @@
 /**
- * HyNote 录音中模块 (recording.js)
+ * HyNote 录音中模块 (recording.js) — V2 精修版
  * 工程契约入口：export async function renderRecording(container, ctx)
  *
- * 已落地核心能力：
- * 1. 进页即录：调用 MediaRecorder 真实采集麦克风音频 + Web Audio API 实时音波跳动 + 精确计时 (MM:SS.cc)。
- * 2. 1A 布局防误触：展开笔记面板时，自动折叠标题与日期、将转录/翻译开关移至顶栏；笔记抽屉支持拖拽调高；
- *    录音控制条固定吸在虚拟键盘正上方；回底箭头「↓」悬浮在字幕区底部正中（上翻历史时才出现）。
- * 3. 2B 实时转录 + 实时翻译：默认采用浏览器原生 Web Speech API 逐字识别，开启「翻译」且配置 Gemini Key 后异步出译文。
- * 4. 跨页后台录音：模块级单例持有 MediaRecorder，点左上角「收起」不中断录音；
- *    - 回到 #home 时，左下角呈现「正在录音」动态胶囊；
- *    - 切至其他二级页面时，自动切换为可拖拽的「悬浮红点计时球」，点击随时返回本页。
- * 5. 悬浮字幕：录音条新增「悬浮字幕」开关，可开启深色半透明可拖拽字幕浮窗，跨页看笔记时持续滚动最新字幕。
- * 6. 打点与插图：点击旗帜即时插入「🚩 MM:SS」锚点到笔记流；支持本地传图与拍照插图（自动压缩防 IndexedDB 膨胀）。
+ * 本版核心更新：
+ * 1. 全页统一 20px (px-5) 左右对齐基准线：状态栏、顶栏、日期、开关条、四功能圆钮、字幕区严丝合缝对齐。
+ * 2. 可控交互滚动条：隐藏系统粗滚动条，改用自研 iOS 风格悬浮细条（平时 3px，悬停或点中拖动时自动变宽至 8px，支持直接按住拉进度）。
+ * 3. 红蓝点分工：新录制保存时 hasRedDot: false（红点仅代表待办），isUnread: true（蓝点代表未读新文件）。
+ * 4. 笔记区修复：旗帜锚点改为行内元素，彻底修复插旗帜后按回车没反应的 Bug；锁定纵向滚动、禁止左右滑动。
+ * 5. 后台录音胶囊全站统一：在录音页不显示；收起后无论在主页还是其他二级页，均固定在左下角与主页录音胶囊重合的位置，点击直达录音页。
+ * 6. Notta 风格悬浮字幕：点录音条无框带字「悬浮字幕」按钮即刻弹出；尺寸严格固定（默认 230×126px，最小 180×96px，最大 356×260px），
+ *    绝不随文字多少自行变形；支持底部左右双角拖拽缩放、拖到左右边缘自动贴边收起、悬停/轻点显示右上角关闭与正中返回录音页按钮。
  *
  * =========================================================================
  * 【备选方案 A 备忘：定时切片直连 Gemini / Groq（当 2B 浏览器语音识别在当前网络不可用时切换）】
@@ -19,18 +17,18 @@
  * 适用场景：Chrome/Edge 原生 SpeechRecognition 依赖 Google 语音服务；若无稳定代理或出现
  *           network / service-not-allowed 报错导致不出字，可启用本方案替代 2B。
  * 实现思路：
- *   1. 在下方 LIVE_TRANSCRIBE_MODE 常量中将 'web-speech' 改为 'chunk-api'（并取消下方
- *      startChunkedApiTranscription 的注释接入）。
- *   2. 保持主 MediaRecorder 全程连续录制完整音频（保障最终落盘音频无拼接缝隙）。
- *   3. 额外创建一个轻量轮询定时器（每 8~10 秒）或独立切片 MediaRecorder，每次将最近 8~10 秒的
- *      独立音频小段（独立 WebM Header）调用 ctx.api.transcribeAudio(sliceBlob) 获取文本。
- *   4. 将返回的 segments 追加至 session.transcript，并复用 translateSegmentWithGemini() 生成译文。
- *   5. 优点：100% 复用已配置好的 Gemini / Groq Key，不挑浏览器与系统语音服务；
- *      代价：延迟约 8~10 秒（一段一段出字），且会消耗少量免费 API 调用配额。
+ *   1. 将下方 LIVE_TRANSCRIBE_MODE 改为 'chunk-api'，并启用 startChunkedApiTranscription()。
+ *   2. 主 MediaRecorder 保持全程无损连续录制；另起一个 8~10 秒切片录制器，每段结束后生成独立
+ *      WebM Blob 调 ctx.api.transcribeAudio(sliceBlob)，将文字写入 session.transcript 并异步翻译。
  * =========================================================================
  */
 
-const LIVE_TRANSCRIBE_MODE = 'web-speech'; // 可选：'web-speech' (当前2B) | 'chunk-api' (备选方案A)
+const LIVE_TRANSCRIBE_MODE = 'web-speech'; // 'web-speech' (2B) | 'chunk-api' (备选方案 A)
+
+const FC_MIN_W = 180;
+const FC_MIN_H = 96;
+const FC_MAX_W = 356;
+const FC_MAX_H = 260;
 
 // ==================== 全局后台录音单例（跨页面保活） ====================
 
@@ -55,12 +53,12 @@ const session = {
   chunks: [],
   mimeType: 'audio/webm',
 
-  // 实时音波
+  // 实时音波（8 根紧凑短音波，给「悬浮字幕」留足空间）
   audioCtx: null,
   analyser: null,
   freqData: null,
   waveRafId: null,
-  barHeights: [3, 6, 10, 14, 9, 13, 7, 11, 5, 3],
+  barHeights: [3, 6, 11, 15, 9, 13, 7, 4],
 
   // 2B 实时语音识别
   recognition: null,
@@ -71,25 +69,30 @@ const session = {
   // 顶部开关与语言配置
   liveTranscribe: true,
   translateEnabled: true,
-  sourceLang: 'zh-CN', // 'zh-CN' | 'en-US'
-  targetLang: '中文',  // '中文' | 'English' | '日本語' | '한국어'
+  sourceLang: 'zh-CN',
+  targetLang: '中文',
 
   // 字幕与笔记内容
-  transcript: [],      // [{ id, start, speaker, text, translation, translating }]
+  transcript: [],
   interimText: '',
-  flags: [],           // [{ id, timeSec, timeLabel, createdAt }]
-  attachments: [],     // [{ id, timeLabel, dataUrl, name }]
+  flags: [],
+  attachments: [],
   noteHtml: '',
   notePlainText: '',
 
-  // 交互状态
+  // 界面状态
   notesOpen: false,
-  notesHeight: 224,
+  notesHeight: 220,
   autoScroll: true,
+
+  // Notta 风格悬浮字幕状态（固定尺寸，不随文字自变）
   floatingCaptionOpen: false,
-  floatingCaptionExpanded: false,
-  floatingCaptionPos: { x: 16, y: 74 },
-  floatingOrbPos: { x: 288, y: 748 },
+  floatingCaptionDocked: null, // null | 'left' | 'right'
+  floatingCaptionControlsVisible: false,
+  floatingCaptionControlsTimer: null,
+  floatingCaptionPos: { x: 138, y: 66 },
+  floatingCaptionSize: { w: 230, h: 126 },
+
   notifiedNoKeyForTranslate: false,
 
   // 宿主引用
@@ -106,10 +109,10 @@ export async function renderRecording(container, ctx) {
   session.ctx = ctx;
   session.shellEl = container.closest('.w-96') || container;
 
+  ensureScopedStyles();
   ensurePortalMounted();
   bindGlobalHashWatcher();
 
-  // 若尚未开启录音，进页即直接开录（零前置确认弹窗）
   if (!session.active) {
     resetSessionData();
     session.active = true;
@@ -118,7 +121,6 @@ export async function renderRecording(container, ctx) {
     renderView(container);
     await startRealRecording();
   } else {
-    // 从主页胶囊或跨页悬浮红点返回，无缝恢复原录音界面
     renderView(container);
     syncAllDynamicUI();
   }
@@ -143,11 +145,29 @@ function resetSessionData() {
   session.noteHtml = '';
   session.notePlainText = '';
   session.notesOpen = false;
-  session.notesHeight = 224;
+  session.notesHeight = 220;
   session.autoScroll = true;
   session.floatingCaptionOpen = false;
-  session.floatingCaptionExpanded = false;
+  session.floatingCaptionDocked = null;
+  session.floatingCaptionPos = { x: 138, y: 66 };
+  session.floatingCaptionSize = { w: 230, h: 126 };
   session.notifiedNoKeyForTranslate = false;
+}
+
+function ensureScopedStyles() {
+  if (document.getElementById('hynote-rec-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'hynote-rec-styles';
+  style.textContent = `
+    .hynote-hide-scrollbar {
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .hynote-hide-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+  `;
+  document.head.appendChild(style);
 }
 
 // ==================== 真实麦克风录音引擎 (MediaRecorder) ====================
@@ -195,7 +215,7 @@ async function startRealRecording() {
     };
 
     session.mediaRecorder = recorder;
-    recorder.start(1000); // 每秒刷一次分片，保障长录音内存平稳
+    recorder.start(1000);
 
     session.status = 'recording';
     session.errorMsg = '';
@@ -226,16 +246,12 @@ async function startRealRecording() {
 
 function togglePauseResume() {
   if (!session.mediaRecorder) {
-    if (session.status === 'error') {
-      startRealRecording();
-    }
+    if (session.status === 'error') startRealRecording();
     return;
   }
 
   if (session.status === 'recording') {
-    if (session.mediaRecorder.state === 'recording') {
-      session.mediaRecorder.pause();
-    }
+    if (session.mediaRecorder.state === 'recording') session.mediaRecorder.pause();
     session.elapsedMs += performance.now() - session.lastTickTs;
     session.status = 'paused';
     stopTimerLoop();
@@ -243,15 +259,11 @@ function togglePauseResume() {
     session.barHeights = session.barHeights.map(() => 3);
     renderWaveformDOM();
   } else if (session.status === 'paused') {
-    if (session.mediaRecorder.state === 'paused') {
-      session.mediaRecorder.resume();
-    }
+    if (session.mediaRecorder.state === 'paused') session.mediaRecorder.resume();
     session.status = 'recording';
     session.lastTickTs = performance.now();
     startTimerLoop();
-    if (session.liveTranscribe) {
-      startLiveTranscription();
-    }
+    if (session.liveTranscribe) startLiveTranscription();
   }
 
   syncAllDynamicUI();
@@ -297,9 +309,8 @@ function startWaveformAnalyser(stream) {
       session.waveRafId = requestAnimationFrame(tickWave);
       if (session.status !== 'recording' || !session.analyser) return;
       session.analyser.getByteFrequencyData(session.freqData);
-      // 采样 10 根短音波柱（给录音条留出悬浮字幕按钮空间）
       const next = [];
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 8; i++) {
         const val = session.freqData[i + 2] || 0;
         const h = Math.max(3, Math.min(18, Math.round((val / 255) * 18) + (val > 8 ? 2 : 0)));
         next.push(h);
@@ -309,7 +320,7 @@ function startWaveformAnalyser(stream) {
     };
     tickWave();
   } catch {
-    // 浏览器不支持 AudioContext 时静默降级
+    // ignore
   }
 }
 
@@ -329,7 +340,6 @@ function stopWaveformAnalyser() {
 
 function startLiveTranscription() {
   if (LIVE_TRANSCRIBE_MODE === 'chunk-api') {
-    // 备选方案 A 入口（详见文件顶部注释及下方预留函数）
     startChunkedApiTranscription();
     return;
   }
@@ -393,7 +403,7 @@ function startLiveTranscription() {
       session.speechErrorCount += 1;
 
       if (event.error === 'network') {
-        session.speechBlockedReason = '浏览器实时语音服务连接受阻（常见于无代理网络），后台真实录音不受影响；点击此处重试，或按代码顶部注释切换备选方案 A。';
+        session.speechBlockedReason = '浏览器实时语音服务连接受阻（常见于无代理网络），后台真实录音不受影响；点击重试，或按代码顶部注释切换备选方案 A。';
       } else if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         session.speechBlockedReason = '实时语音识别权限被阻止，后台仍在正常录音。';
       } else {
@@ -403,7 +413,6 @@ function startLiveTranscription() {
     };
 
     rec.onend = () => {
-      // 录音进行中且未超错误阈值时自动无缝续连
       if (
         session.active &&
         session.status === 'recording' &&
@@ -444,18 +453,13 @@ function stopLiveTranscription() {
   session.interimText = '';
 }
 
-/**
- * 备选方案 A 预留接口：定时切片直连 Gemini / Groq API
- * 当 2B (Web Speech API) 在实际网络环境中跑不通时，可将 LIVE_TRANSCRIBE_MODE 设为 'chunk-api' 并完善以下轮询逻辑：
- */
 function startChunkedApiTranscription() {
   /*
-  // 参考落地骨架（约 8~10 秒切片一次，与主 MediaRecorder 解耦）：
-  // 1. 使用 session.mediaStream 单独启一个 sliceRecorder，每 9000ms stop -> 拿到独立完整 WebM Blob -> 立即重启下一个 sliceRecorder
-  // 2. 调用 session.ctx.api.transcribeAudio(sliceBlob) 获取转写文本
-  // 3. 将转写结果写入 session.transcript，按需调用 translateSegmentAsync(seg)
-  // 4. 调用 renderTranscriptDOM() 与 renderFloatingCaptionContent() 刷新界面
-  */
+   * 备选方案 A（定时切片直连 Gemini / Groq）：
+   * 1. 用 session.mediaStream 独立创建 sliceRecorder，每 9000ms stop 拿到完整小段 Blob 并重启；
+   * 2. 调用 session.ctx.api.transcribeAudio(sliceBlob) 获取转写结果追加到 session.transcript；
+   * 3. 刷新 renderTranscriptDOM() 与 renderFloatingCaptionContent()。
+   */
   session.speechBlockedReason = '已切换至备选方案 A 占位，请按注释启用切片轮询逻辑。';
   renderTranscriptDOM();
 }
@@ -495,7 +499,7 @@ async function translateSegmentAsync(seg) {
       seg.translation = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
     }
   } catch {
-    // 翻译偶发超时静默失败，不打断主录音流程
+    // ignore
   } finally {
     seg.translating = false;
     renderTranscriptDOM();
@@ -514,7 +518,6 @@ async function finishAndSaveRecording() {
   stopLiveTranscription();
   stopWaveformAnalyser();
 
-  // 收集最终音频 Blob
   const audioBlob = await stopMediaRecorderAndCollectBlob();
   releaseMediaStream();
 
@@ -540,7 +543,8 @@ async function finishAndSaveRecording() {
       type: 'mic',
       folderId: null,
       isStarred: false,
-      hasRedDot: true,
+      hasRedDot: false,   // 红点严格只用于未完成待办
+      isUnread: true,     // 蓝点代表新生成未读文件
       audioId,
       duration: durationSec,
       transcript: session.transcript.map((s) => ({
@@ -627,15 +631,16 @@ function cleanupAfterSessionEnd() {
   session.status = 'idle';
   session.isFinalizing = false;
   session.floatingCaptionOpen = false;
+  session.floatingCaptionDocked = null;
   updatePortalWidgets();
 }
 
-// ==================== 主界面渲染（严格锁定 w-96 h-[874px]） ====================
+// ==================== 主界面渲染（全页统一 px-5 基准线） ====================
 
 function renderView(container) {
   container.innerHTML = `
     <div id="rec-root" class="w-96 h-[874px] relative bg-neutral-100 flex flex-col overflow-hidden select-none font-['Noto_Sans_SC',system-ui,sans-serif]">
-      <!-- 1. iOS 状态栏（Windows 清晰 SVG 替代 SF Symbols） -->
+      <!-- 1. iOS 状态栏（左右 px-5 对齐基准） -->
       <div class="w-full h-11 px-5 pt-2 flex items-center justify-between shrink-0 bg-neutral-100">
         <span class="text-neutral-900 text-[15px] font-semibold tracking-tight">9:41</span>
         <div class="flex items-center gap-1.5 text-neutral-900">
@@ -645,9 +650,9 @@ function renderView(container) {
         </div>
       </div>
 
-      <!-- 2. 顶栏（展开笔记时自动收起标题/日期，将开关条上移至顶栏中间） -->
-      <div id="rec-topbar" class="w-full h-10 px-3 flex items-center justify-between shrink-0 relative z-20">
-        <button id="rec-btn-minimize" title="收起到后台浮窗" class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 active:scale-95 transition">
+      <!-- 2. 顶栏（左右图标与 px-5 基准线齐平） -->
+      <div id="rec-topbar" class="w-full h-10 px-5 flex items-center justify-between shrink-0 relative z-20">
+        <button id="rec-btn-minimize" title="收起到后台录音" class="-ml-2 w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 active:scale-95 transition">
           ${svgMinimize()}
         </button>
 
@@ -658,16 +663,15 @@ function renderView(container) {
         </div>
 
         <!-- 展开笔记后：紧凑开关条上移至顶栏 -->
-        <div id="rec-compact-toggles" class="hidden flex-1 items-center justify-center gap-1.5 px-0.5">
+        <div id="rec-compact-toggles" class="hidden flex-1 items-center justify-center gap-1.5 px-1">
           ${renderToggleControlsHTML(true)}
         </div>
 
-        <div class="relative">
+        <div class="relative -mr-2">
           <button id="rec-btn-more" title="更多操作" class="w-9 h-9 rounded-full flex items-center justify-center hover:bg-black/5 active:scale-95 transition">
             ${svgMoreDots()}
           </button>
-          <!-- 更多菜单 -->
-          <div id="rec-more-menu" class="hidden absolute right-0 top-10 w-44 bg-white rounded-xl shadow-lg border border-black/10 py-1.5 z-50 text-xs text-neutral-800">
+          <div id="rec-more-menu" class="hidden absolute right-1 top-10 w-44 bg-white rounded-xl shadow-lg border border-black/10 py-1.5 z-50 text-xs text-neutral-800">
             <button data-more="retry-mic" class="w-full px-3.5 py-2 text-left hover:bg-neutral-100 flex items-center justify-between">
               <span>重新连接麦克风</span>
             </button>
@@ -683,16 +687,16 @@ function renderView(container) {
         </div>
       </div>
 
-      <!-- 3. 默认态展开区：日期 + 实时转录/翻译开关条（打开笔记后折叠隐藏） -->
-      <div id="rec-expanded-header" class="w-full shrink-0 flex flex-col gap-2 px-5 pb-1">
-        <div id="rec-date-text" class="text-xs text-neutral-600 pl-1">${formatChineseDate(session.createdAt)}</div>
-        <div id="rec-full-toggles" class="flex items-center justify-center gap-2.5">
+      <!-- 3. 默认态展开区：标题与日期居中，开关条居中收拢 -->
+      <div id="rec-expanded-header" class="w-full shrink-0 flex flex-col items-center gap-2 px-5 pb-1">
+        <div id="rec-date-text" class="w-full text-center text-xs text-neutral-500">${formatChineseDate(session.createdAt)}</div>
+        <div id="rec-full-toggles" class="flex items-center justify-center gap-2">
           ${renderToggleControlsHTML(false)}
         </div>
       </div>
 
-      <!-- 4. 四个功能圆钮（旗帜 / 传图 / 拍照 / 我的笔记） -->
-      <div class="w-full py-2 px-10 flex items-center justify-between shrink-0">
+      <!-- 4. 四个功能圆钮（居中对齐，整体宽度略窄于上方开关条） -->
+      <div class="w-[244px] mx-auto py-2.5 flex items-center justify-between shrink-0">
         <button id="rec-btn-flag" title="打点标记当前时间戳" class="w-10 h-10 rounded-full bg-neutral-500/10 hover:bg-neutral-500/20 text-black flex items-center justify-center transition-all duration-150">
           ${svgFlag(20)}
         </button>
@@ -709,13 +713,17 @@ function renderView(container) {
         <input id="rec-input-camera" type="file" accept="image/*" capture="environment" class="hidden" />
       </div>
 
-      <!-- 5. 实时转录字幕滚动区（含底部正中回底浮窗箭头） -->
+      <!-- 5. 实时转录字幕滚动区（左右 px-5 对齐 + 自研可点宽交互细滚动条 + 底部正中回底浮窗） -->
       <div class="flex-1 min-h-[84px] relative flex flex-col overflow-hidden">
-        <div id="rec-transcript-scroll" class="flex-1 overflow-y-auto px-6 pt-1 pb-9 space-y-3.5 scroll-smooth">
-          <!-- 动态字幕内容 -->
+<div id="rec-transcript-scroll" class="hynote-hide-scrollbar flex-1 overflow-y-auto overflow-x-hidden px-7 pt-1 pb-10 space-y-3.5">          <!-- 动态字幕内容 -->
         </div>
 
-        <!-- 回底箭头：严格浮窗在转录区最下面正中间，离开底部时淡入 -->
+        <!-- 自研 iOS 风格交互滚动条：平时 3px 极细，悬停/点按拖动时变宽至 8px，右侧 20px 热区方便手势抓握 -->
+        <div id="rec-scrollbar-zone" class="absolute right-0 top-1 bottom-2 w-5 z-10 touch-none cursor-pointer flex justify-end pr-[3px] select-none">
+          <div id="rec-scrollbar-thumb" class="w-[3px] rounded-full bg-neutral-900/25 opacity-0 transition-[width,background-color,opacity] duration-150" style="height: 36px; transform: translateY(0px);"></div>
+        </div>
+
+        <!-- 回底箭头：严格浮窗在转录区最下面正中间，离开底部时出现 -->
         <button id="rec-btn-scroll-bottom" title="滑到最新录音字幕"
           class="hidden absolute bottom-2 left-1/2 -translate-x-1/2 z-10 h-7 px-3 rounded-full bg-white/95 border border-black/10 shadow-md text-neutral-800 text-[11px] font-medium flex items-center gap-1 hover:bg-white active:scale-95 transition">
           ${svgArrowDownSmall()}
@@ -723,9 +731,8 @@ function renderView(container) {
         </button>
       </div>
 
-      <!-- 6. 可伸缩笔记面板（默认隐藏，点「笔」展开，位于字幕与底部录音条之间） -->
+      <!-- 6. 可伸缩笔记面板（默认隐藏，点「笔」展开；仅纵向滚动，彻底禁止左右滑动） -->
       <div id="rec-notes-drawer" class="hidden w-full shrink-0 bg-white rounded-t-2xl border-t border-black/10 shadow-[0_-4px_18px_rgba(0,0,0,0.06)] flex flex-col overflow-hidden" style="height: ${session.notesHeight}px;">
-        <!-- 拖拽手柄 + 收起箭头 -->
         <div id="rec-notes-dragbar" class="w-full h-7 shrink-0 relative flex items-center justify-center cursor-ns-resize touch-none border-b border-neutral-100">
           <button id="rec-btn-close-notes" title="收起笔记" class="absolute left-2 top-0 h-7 w-8 flex items-center justify-center text-neutral-700 hover:text-black">
             ${svgChevronDown()}
@@ -734,54 +741,54 @@ function renderView(container) {
           <span id="rec-notes-count" class="absolute right-3 text-[10px] text-neutral-400"></span>
         </div>
 
-        <!-- 真实可打字/插旗帜/插图笔记编辑区 -->
-        <div class="flex-1 min-h-0 overflow-y-auto px-4 py-2.5 flex flex-col gap-2">
+        <!-- 真实可打字/回车/插旗帜/插图笔记编辑区（禁横滚） -->
+        <div id="rec-notes-scroll" class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-2.5 flex flex-col gap-2">
           <div id="rec-notes-editor" contenteditable="true"
-            data-placeholder="边听边记关键点，点上方旗帜可插入时间戳锚点..."
-            class="flex-1 min-h-[80px] text-[13px] leading-relaxed text-neutral-900 focus:outline-none whitespace-pre-wrap break-words empty:before:content-[attr(data-placeholder)] empty:before:text-neutral-400"></div>
-          <!-- 插入的图片缩略图列表 -->
-          <div id="rec-attachments-row" class="hidden flex-wrap gap-2 pt-1 pb-1"></div>
+            data-placeholder="边听边记关键点，点上方旗帜可插入时间戳锚点，按回车换行..."
+            class="w-full flex-1 min-h-[84px] text-[13px] leading-6 text-neutral-900 focus:outline-none whitespace-pre-wrap break-all empty:before:content-[attr(data-placeholder)] empty:before:text-neutral-400 select-text"></div>
+          <!-- 图片已直接融入上方正文编辑流 -->
         </div>
       </div>
 
-      <!-- 7. 底部录音控制条（1A：始终固定在最下方 / 展开笔记时紧贴虚拟键盘正上方，防误触） -->
-      <div id="rec-control-bar" class="w-full h-[54px] px-4 shrink-0 bg-neutral-100 border-t border-black/5 flex items-center justify-between gap-2 z-20">
+      <!-- 7. 底部录音控制条（展开笔记时吸在虚拟键盘正上方；新增无框带字「悬浮字幕」按钮） -->
+      <div id="rec-control-bar" class="w-full h-[58px] px-4 shrink-0 bg-neutral-100 border-t border-black/5 flex items-center justify-between gap-2 z-20">
         <!-- 精确计时 -->
-        <div id="rec-timer" class="w-[68px] text-[15px] font-medium tabular-nums text-neutral-900 tracking-tight">00:00.00</div>
+        <div id="rec-timer" class="w-[66px] text-[15px] font-medium tabular-nums text-neutral-900 tracking-tight shrink-0">00:00.00</div>
 
-        <!-- 缩短版实时音波 -->
-        <div id="rec-waveform" class="w-[60px] h-6 flex items-center justify-center gap-[3px]">
+        <!-- 紧凑实时音波 -->
+        <div id="rec-waveform" class="w-[46px] h-6 flex items-center justify-center gap-[3px] shrink-0">
           ${session.barHeights.map((h, i) => `
             <span data-bar="${i}" class="w-[2.5px] rounded-full ${i < 2 ? 'bg-neutral-400' : 'bg-neutral-900'} transition-all duration-75" style="height:${h}px"></span>
           `).join('')}
         </div>
 
-        <!-- 新增：悬浮字幕开关按钮 -->
+        <!-- 重做：无框放大图标 + 底部「悬浮字幕」文字 -->
         <button id="rec-btn-float-cc" title="开启/关闭悬浮字幕"
-          class="w-8 h-8 rounded-lg bg-neutral-200/80 text-neutral-800 hover:bg-neutral-300/80 flex items-center justify-center active:scale-95 transition shrink-0">
+          class="px-1 py-0.5 flex flex-col items-center justify-center gap-0.5 text-neutral-700 hover:text-black active:scale-95 transition shrink-0">
           ${svgFloatingCaptionIcon()}
+          <span class="text-[10px] leading-none font-medium whitespace-nowrap">悬浮字幕</span>
         </button>
 
         <!-- 暂停 / 继续 -->
         <button id="rec-btn-pause"
-          class="h-8 px-3.5 rounded-xl bg-stone-300 hover:bg-stone-300/80 text-black text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0">
+          class="h-8 px-3 rounded-xl bg-stone-300 hover:bg-stone-300/80 text-black text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0">
           暂停
         </button>
 
         <!-- 结束 -->
         <button id="rec-btn-stop"
-          class="h-8 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0">
+          class="h-8 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0">
           结束
         </button>
       </div>
 
-      <!-- 8. 手机虚拟键盘模拟区（展开笔记时显示，保留手机 App 演示沉浸感，且按键真实可输入） -->
+      <!-- 8. 手机虚拟键盘模拟区 -->
       <div id="rec-virtual-keyboard" class="hidden w-full shrink-0 bg-[#D1D5DB] pt-2 pb-1.5 px-1.5 select-none">
         ${renderVirtualKeyboardHTML()}
       </div>
 
-      <!-- 9. 语言选择轻浮层（同时支持设置“原声语言”与“翻译目标语言”） -->
-      <div id="rec-lang-popover" class="hidden absolute right-4 top-[102px] w-48 bg-white rounded-xl shadow-xl border border-black/10 p-2.5 z-50 text-xs">
+      <!-- 9. 语言选择轻浮层 -->
+      <div id="rec-lang-popover" class="hidden absolute right-5 top-[102px] w-48 bg-white rounded-xl shadow-xl border border-black/10 p-2.5 z-50 text-xs">
         <div class="text-[11px] text-neutral-400 mb-1.5 px-1">原声识别语言 (实时转录)</div>
         <div class="grid grid-cols-2 gap-1.5 mb-2.5">
           <button data-src-lang="zh-CN" class="py-1 rounded-lg border text-center transition">中文</button>
@@ -795,7 +802,7 @@ function renderView(container) {
         </div>
       </div>
 
-      <!-- 10. 结束录音二次确认弹窗（1:1 对齐截图） -->
+      <!-- 10. 结束录音二次确认弹窗 -->
       <div id="rec-stop-modal" class="hidden absolute inset-0 bg-black/40 z-50 flex items-center justify-center px-8">
         <div class="w-full max-w-[268px] bg-white rounded-2xl shadow-2xl overflow-hidden text-center">
           <div class="px-5 pt-6 pb-5">
@@ -813,7 +820,6 @@ function renderView(container) {
 
   session.viewEl = container.querySelector('#rec-root');
 
-  // 恢复已编辑的笔记内容
   const editor = session.viewEl.querySelector('#rec-notes-editor');
   if (session.noteHtml) {
     editor.innerHTML = session.noteHtml;
@@ -826,7 +832,7 @@ function renderView(container) {
 function renderToggleControlsHTML(compact) {
   const pillCls = compact
     ? 'h-6 px-1.5 bg-white rounded-xl border border-gray-200 inline-flex items-center gap-1 text-[11px] text-black shrink-0'
-    : 'h-7 px-2 bg-white rounded-xl border border-gray-200 inline-flex items-center gap-1.5 text-xs text-black shrink-0';
+    : 'h-7 px-2.5 bg-white rounded-xl border border-gray-200 inline-flex items-center gap-1.5 text-xs text-black shrink-0';
 
   return `
     <button data-toggle="live" class="${pillCls}">
@@ -890,7 +896,7 @@ function bindViewEvents() {
   const root = session.viewEl;
   if (!root) return;
 
-  // 1. 左上角斜向收起：录音不中断，回到主页并显示状态胶囊
+  // 1. 左上角斜向收起：录音不中断，回到主页并显示左下角动态录音胶囊
   root.querySelector('#rec-btn-minimize').addEventListener('click', () => {
     syncNotesFromDOM();
     session.viewEl = null;
@@ -904,7 +910,7 @@ function bindViewEvents() {
     session.title = titleInput.value;
   });
 
-  // 3. 顶栏更多菜单
+  // 3. 更多菜单
   const moreBtn = root.querySelector('#rec-btn-more');
   const moreMenu = root.querySelector('#rec-more-menu');
   const langPopover = root.querySelector('#rec-lang-popover');
@@ -924,9 +930,7 @@ function bindViewEvents() {
     } else if (action === 'toggle-src-lang') {
       session.sourceLang = session.sourceLang === 'zh-CN' ? 'en-US' : 'zh-CN';
       session.ctx?.showToast?.(`原声识别已切换为：${session.sourceLang === 'zh-CN' ? '中文' : 'English'}`);
-      if (session.liveTranscribe && session.status === 'recording') {
-        startLiveTranscription();
-      }
+      if (session.liveTranscribe && session.status === 'recording') startLiveTranscription();
       syncAllDynamicUI();
     } else if (action === 'discard') {
       if (confirm('确定放弃本次录音吗？未保存的音频和笔记将会丢弃。')) {
@@ -935,7 +939,7 @@ function bindViewEvents() {
     }
   });
 
-  // 4. 实时转录 / 翻译 / 语言切换（事件委托，兼容展开与紧凑两套顶栏）
+  // 4. 顶栏开关
   root.addEventListener('click', (e) => {
     const toggleBtn = e.target.closest('[data-toggle]');
     if (!toggleBtn) {
@@ -949,11 +953,8 @@ function bindViewEvents() {
     const kind = toggleBtn.dataset.toggle;
     if (kind === 'live') {
       session.liveTranscribe = !session.liveTranscribe;
-      if (session.liveTranscribe && session.status === 'recording') {
-        startLiveTranscription();
-      } else {
-        stopLiveTranscription();
-      }
+      if (session.liveTranscribe && session.status === 'recording') startLiveTranscription();
+      else stopLiveTranscription();
       syncAllDynamicUI();
     } else if (kind === 'translate') {
       session.translateEnabled = !session.translateEnabled;
@@ -967,14 +968,11 @@ function bindViewEvents() {
     }
   });
 
-  // 语言浮层选择
   langPopover.addEventListener('click', (e) => {
     const srcBtn = e.target.closest('[data-src-lang]');
     if (srcBtn) {
       session.sourceLang = srcBtn.dataset.srcLang;
-      if (session.liveTranscribe && session.status === 'recording') {
-        startLiveTranscription();
-      }
+      if (session.liveTranscribe && session.status === 'recording') startLiveTranscription();
       syncAllDynamicUI();
       syncLangPopoverUI();
       return;
@@ -987,7 +985,7 @@ function bindViewEvents() {
     }
   });
 
-  // 5. 旗帜打点：按压反馈 -> 恢复，同时向笔记区插入带时间戳的 🚩 胶囊
+  // 5. 旗帜打点
   const flagBtn = root.querySelector('#rec-btn-flag');
   flagBtn.addEventListener('click', () => {
     const timeSec = Math.floor(session.elapsedMs / 1000);
@@ -999,7 +997,6 @@ function bindViewEvents() {
       createdAt: Date.now()
     });
 
-    // 短暂按压高亮反馈后弹回
     flagBtn.classList.remove('bg-neutral-500/10', 'text-black');
     flagBtn.classList.add('bg-neutral-900', 'text-white', 'scale-95');
     setTimeout(() => {
@@ -1011,7 +1008,7 @@ function bindViewEvents() {
     session.ctx?.showToast?.(`已打点标记 ${timeLabel}`);
   });
 
-  // 6. 上传图片 / 拍照插图
+  // 6. 上传图片 / 拍照
   const imgInput = root.querySelector('#rec-input-img');
   const camInput = root.querySelector('#rec-input-camera');
   root.querySelector('#rec-btn-upload-img').addEventListener('click', () => imgInput.click());
@@ -1024,16 +1021,11 @@ function bindViewEvents() {
     try {
       const dataUrl = await compressImageToDataUrl(file);
       const timeLabel = formatShortTime(Math.floor(session.elapsedMs / 1000));
-      session.attachments.push({
-        id: `att_${Date.now()}`,
-        timeLabel,
-        dataUrl,
-        name: file.name
-      });
-      if (!session.notesOpen) {
-        session.notesOpen = true;
-      }
+      const att = { id: `att_${Date.now()}`, timeLabel, dataUrl, name: file.name };
+      session.attachments.push(att);
+      if (!session.notesOpen) session.notesOpen = true;
       syncAllDynamicUI();
+      insertImageBlockIntoNotes(att);
       session.ctx?.showToast?.(`已插入图片 (${timeLabel})`);
     } catch {
       session.ctx?.showToast?.('图片读取失败');
@@ -1042,7 +1034,7 @@ function bindViewEvents() {
   imgInput.addEventListener('change', handleImagePick);
   camInput.addEventListener('change', handleImagePick);
 
-  // 7. 打开 / 收起我的笔记
+  // 7. 笔记面板开关与高度拖拽
   root.querySelector('#rec-btn-notes').addEventListener('click', () => {
     session.notesOpen = !session.notesOpen;
     syncAllDynamicUI();
@@ -1055,7 +1047,6 @@ function bindViewEvents() {
     syncAllDynamicUI();
   });
 
-  // 8. 笔记抽屉上下拖拽伸缩高度
   const dragBar = root.querySelector('#rec-notes-dragbar');
   const notesDrawer = root.querySelector('#rec-notes-drawer');
   let dragStartY = 0;
@@ -1066,6 +1057,7 @@ function bindViewEvents() {
     const nextH = Math.max(120, Math.min(390, startHeight + dy));
     session.notesHeight = nextH;
     notesDrawer.style.height = `${nextH}px`;
+    updateCustomScrollbar();
   };
   const onDragEnd = () => {
     window.removeEventListener('pointermove', onDragMove);
@@ -1079,13 +1071,23 @@ function bindViewEvents() {
     window.addEventListener('pointerup', onDragEnd);
   });
 
-  // 9. 笔记编辑区实时同步
+  // 8. 笔记编辑区输入、回车与正文图片删除
   const editor = root.querySelector('#rec-notes-editor');
   editor.addEventListener('input', syncNotesFromDOM);
+  editor.addEventListener('click', (e) => {
+    const rmBtn = e.target.closest('[data-remove-att]');
+    if (!rmBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const attId = rmBtn.dataset.removeAtt;
+    rmBtn.closest('[data-att-block]')?.remove();
+    session.attachments = session.attachments.filter((a) => a.id !== attId);
+    syncNotesFromDOM();
+  });
 
-  // 10. 虚拟键盘点击也可真实打字（同时完全兼容实体键盘输入）
+  // 9. 虚拟键盘点击输入
   root.querySelector('#rec-virtual-keyboard').addEventListener('mousedown', (e) => {
-    e.preventDefault(); // 防止抢走编辑区焦点
+    e.preventDefault();
   });
   root.querySelector('#rec-virtual-keyboard').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-vkey]');
@@ -1095,7 +1097,7 @@ function bindViewEvents() {
     if (key === 'SPACE') {
       document.execCommand('insertText', false, ' ');
     } else if (key === 'ENTER') {
-      document.execCommand('insertLineBreak');
+      insertNewLineAtCaret(editor);
     } else if (key === 'BACKSPACE') {
       document.execCommand('delete');
     } else if (key.length === 1) {
@@ -1104,15 +1106,18 @@ function bindViewEvents() {
     syncNotesFromDOM();
   });
 
-  // 11. 字幕滚动监听 & 底部正中回底箭头
+  // 10. 字幕滚动监听 + 自研交互变宽滚动条 + 回底按钮
   const scrollBox = root.querySelector('#rec-transcript-scroll');
   const scrollBtn = root.querySelector('#rec-btn-scroll-bottom');
+  const sbZone = root.querySelector('#rec-scrollbar-zone');
+  const sbThumb = root.querySelector('#rec-scrollbar-thumb');
 
   scrollBox.addEventListener('scroll', () => {
     const distFromBottom = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight;
     const isAtBottom = distFromBottom <= 28;
     session.autoScroll = isAtBottom;
     scrollBtn.classList.toggle('hidden', isAtBottom || session.transcript.length === 0);
+    updateCustomScrollbar();
   });
 
   scrollBtn.addEventListener('click', () => {
@@ -1121,9 +1126,75 @@ function bindViewEvents() {
     scrollBtn.classList.add('hidden');
   });
 
-  // 12. 录音控制条：悬浮字幕 / 暂停继续 / 结束
+  // 自研滚动条交互：平时 3px，悬停或点按变宽至 8px 并支持直接拖动
+  let sbDragging = false;
+  let sbStartY = 0;
+  let sbStartScrollTop = 0;
+
+  const setThumbWide = (wide) => {
+    if (wide) {
+      sbThumb.classList.remove('w-[3px]', 'bg-neutral-900/25');
+      sbThumb.classList.add('w-[8px]', 'bg-neutral-900/55');
+    } else {
+      sbThumb.classList.remove('w-[8px]', 'bg-neutral-900/55');
+      sbThumb.classList.add('w-[3px]', 'bg-neutral-900/25');
+    }
+  };
+
+  sbZone.addEventListener('pointerenter', () => {
+    if (scrollBox.scrollHeight > scrollBox.clientHeight + 2) setThumbWide(true);
+  });
+  sbZone.addEventListener('pointerleave', () => {
+    if (!sbDragging) setThumbWide(false);
+  });
+
+  const onSbMove = (e) => {
+    if (!sbDragging) return;
+    const trackH = sbZone.clientHeight;
+    const thumbH = sbThumb.offsetHeight;
+    const maxThumbTravel = Math.max(1, trackH - thumbH);
+    const maxScroll = Math.max(1, scrollBox.scrollHeight - scrollBox.clientHeight);
+    const dy = e.clientY - sbStartY;
+    scrollBox.scrollTop = sbStartScrollTop + (dy / maxThumbTravel) * maxScroll;
+  };
+
+  const onSbUp = () => {
+    sbDragging = false;
+    setThumbWide(false);
+    window.removeEventListener('pointermove', onSbMove);
+    window.removeEventListener('pointerup', onSbUp);
+    window.removeEventListener('pointercancel', onSbUp);
+  };
+
+  sbZone.addEventListener('pointerdown', (e) => {
+    const maxScroll = scrollBox.scrollHeight - scrollBox.clientHeight;
+    if (maxScroll <= 2) return;
+    e.preventDefault();
+    sbDragging = true;
+    setThumbWide(true);
+
+    // 若点在滑块外的轨道上，先直接跳到该比例位置再允许继续拖
+    const zoneRect = sbZone.getBoundingClientRect();
+    const thumbRect = sbThumb.getBoundingClientRect();
+    if (e.clientY < thumbRect.top || e.clientY > thumbRect.bottom) {
+      const clickRatio = Math.max(0, Math.min(1, (e.clientY - zoneRect.top - sbThumb.offsetHeight / 2) / Math.max(1, zoneRect.height - sbThumb.offsetHeight)));
+      scrollBox.scrollTop = clickRatio * maxScroll;
+    }
+
+    sbStartY = e.clientY;
+    sbStartScrollTop = scrollBox.scrollTop;
+    window.addEventListener('pointermove', onSbMove);
+    window.addEventListener('pointerup', onSbUp);
+    window.addEventListener('pointercancel', onSbUp);
+  });
+
+  // 11. 底部控制条：悬浮字幕 / 暂停 / 结束
   root.querySelector('#rec-btn-float-cc').addEventListener('click', () => {
     session.floatingCaptionOpen = !session.floatingCaptionOpen;
+    if (session.floatingCaptionOpen) {
+      session.floatingCaptionDocked = null;
+      flashFloatingCaptionControls();
+    }
     syncAllDynamicUI();
     updatePortalWidgets();
   });
@@ -1131,25 +1202,47 @@ function bindViewEvents() {
   root.querySelector('#rec-btn-pause').addEventListener('click', togglePauseResume);
 
   const stopModal = root.querySelector('#rec-stop-modal');
-  root.querySelector('#rec-btn-stop').addEventListener('click', () => {
-    stopModal.classList.remove('hidden');
-  });
-  root.querySelector('#rec-modal-cancel').addEventListener('click', () => {
-    stopModal.classList.add('hidden');
-  });
+  root.querySelector('#rec-btn-stop').addEventListener('click', () => stopModal.classList.remove('hidden'));
+  root.querySelector('#rec-modal-cancel').addEventListener('click', () => stopModal.classList.add('hidden'));
   root.querySelector('#rec-modal-confirm').addEventListener('click', () => {
     stopModal.classList.add('hidden');
     finishAndSaveRecording();
   });
 }
 
-// ==================== UI 局部刷新与笔记插锚点 ====================
+// ==================== UI 局部刷新、自定义滚动条与笔记插锚点 ====================
+
+function updateCustomScrollbar() {
+  const scrollBox = session.viewEl?.querySelector('#rec-transcript-scroll');
+  const sbZone = session.viewEl?.querySelector('#rec-scrollbar-zone');
+  const sbThumb = session.viewEl?.querySelector('#rec-scrollbar-thumb');
+  if (!scrollBox || !sbZone || !sbThumb) return;
+
+  const { scrollTop, scrollHeight, clientHeight } = scrollBox;
+  const maxScroll = scrollHeight - clientHeight;
+
+  if (maxScroll <= 2) {
+    sbThumb.style.opacity = '0';
+    sbZone.style.pointerEvents = 'none';
+    return;
+  }
+
+  sbZone.style.pointerEvents = 'auto';
+  sbThumb.style.opacity = '1';
+
+  const trackH = sbZone.clientHeight || clientHeight;
+  const thumbH = Math.max(30, Math.round((clientHeight / scrollHeight) * trackH));
+  const maxTravel = Math.max(1, trackH - thumbH);
+  const thumbTop = Math.round((scrollTop / maxScroll) * maxTravel);
+
+  sbThumb.style.height = `${thumbH}px`;
+  sbThumb.style.transform = `translateY(${thumbTop}px)`;
+}
 
 function syncAllDynamicUI() {
   const root = session.viewEl;
   if (!root) return;
 
-  // 1. 笔记展开 / 收起时的顶部折叠联动
   root.querySelector('#rec-title-wrap').classList.toggle('hidden', session.notesOpen);
   root.querySelector('#rec-expanded-header').classList.toggle('hidden', session.notesOpen);
 
@@ -1160,40 +1253,35 @@ function syncAllDynamicUI() {
   root.querySelector('#rec-notes-drawer').classList.toggle('hidden', !session.notesOpen);
   root.querySelector('#rec-virtual-keyboard').classList.toggle('hidden', !session.notesOpen);
 
-  // 2. 重绘顶栏开关视觉态（保持双份开关同步）
   root.querySelector('#rec-compact-toggles').innerHTML = renderToggleControlsHTML(true);
   root.querySelector('#rec-full-toggles').innerHTML = renderToggleControlsHTML(false);
 
   const moreSrc = root.querySelector('#rec-more-src-lang');
   if (moreSrc) moreSrc.textContent = session.sourceLang === 'zh-CN' ? '中文' : '英文';
 
-  // 3. 「笔」按钮高亮态（笔记面板打开时保持深色按住态）
+  // 「笔」按钮激活态
   const penBtn = root.querySelector('#rec-btn-notes');
-  if (session.notesOpen) {
-    penBtn.className = 'w-10 h-10 rounded-full bg-neutral-900 text-white shadow-sm flex items-center justify-center active:scale-95 transition';
-  } else {
-    penBtn.className = 'w-10 h-10 rounded-full bg-neutral-500/10 hover:bg-neutral-500/20 text-black flex items-center justify-center active:scale-95 transition';
-  }
+  penBtn.className = session.notesOpen
+    ? 'w-10 h-10 rounded-full bg-neutral-900 text-white shadow-sm flex items-center justify-center active:scale-95 transition'
+    : 'w-10 h-10 rounded-full bg-neutral-500/10 hover:bg-neutral-500/20 text-black flex items-center justify-center active:scale-95 transition';
 
-  // 4. 悬浮字幕按钮高亮态
+  // 无框「悬浮字幕」按钮激活态
   const ccBtn = root.querySelector('#rec-btn-float-cc');
-  if (session.floatingCaptionOpen) {
-    ccBtn.className = 'w-8 h-8 rounded-lg bg-neutral-900 text-white flex items-center justify-center active:scale-95 transition shrink-0';
-  } else {
-    ccBtn.className = 'w-8 h-8 rounded-lg bg-neutral-200/80 text-neutral-800 hover:bg-neutral-300/80 flex items-center justify-center active:scale-95 transition shrink-0';
-  }
+  ccBtn.className = session.floatingCaptionOpen
+    ? 'px-1 py-0.5 flex flex-col items-center justify-center gap-0.5 text-blue-600 active:scale-95 transition shrink-0'
+    : 'px-1 py-0.5 flex flex-col items-center justify-center gap-0.5 text-neutral-700 hover:text-black active:scale-95 transition shrink-0';
 
-  // 5. 暂停 / 继续按钮文案
+  // 暂停 / 继续
   const pauseBtn = root.querySelector('#rec-btn-pause');
   if (session.status === 'paused') {
     pauseBtn.textContent = '继续';
-    pauseBtn.className = 'h-8 px-3.5 rounded-xl bg-neutral-900 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
+    pauseBtn.className = 'h-8 px-3 rounded-xl bg-neutral-900 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
   } else if (session.status === 'error') {
     pauseBtn.textContent = '重试';
-    pauseBtn.className = 'h-8 px-3.5 rounded-xl bg-amber-500 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
+    pauseBtn.className = 'h-8 px-3 rounded-xl bg-amber-500 text-white text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
   } else {
     pauseBtn.textContent = '暂停';
-    pauseBtn.className = 'h-8 px-3.5 rounded-xl bg-stone-300 hover:bg-stone-300/80 text-black text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
+    pauseBtn.className = 'h-8 px-3 rounded-xl bg-stone-300 hover:bg-stone-300/80 text-black text-[13px] font-bold flex items-center justify-center active:scale-95 transition shrink-0';
   }
 
   updateTimerTextDOM();
@@ -1201,6 +1289,7 @@ function syncAllDynamicUI() {
   renderTranscriptDOM();
   renderAttachmentsDOM();
   updateNotesCounterDOM();
+  requestAnimationFrame(updateCustomScrollbar);
 }
 
 function syncLangPopoverUI() {
@@ -1246,7 +1335,6 @@ function renderTranscriptDOM() {
 
   const parts = [];
 
-  // 麦克风权限或硬件异常提示卡
   if (session.status === 'error' && session.errorMsg) {
     parts.push(`
       <div class="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex flex-col gap-2">
@@ -1256,7 +1344,6 @@ function renderTranscriptDOM() {
     `);
   }
 
-  // 实时语音识别网络提示（后台仍在无损录音）
   if (session.speechBlockedReason && session.liveTranscribe) {
     parts.push(`
       <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-[11px] text-amber-800 leading-relaxed flex items-start justify-between gap-2">
@@ -1266,10 +1353,9 @@ function renderTranscriptDOM() {
     `);
   }
 
-  // 已识别的逐字稿段落
   session.transcript.forEach((seg) => {
     parts.push(`
-      <div class="text-xs text-neutral-900 leading-5">
+      <div class="text-xs text-neutral-900 leading-5 break-words">
         <div class="text-[11px] text-neutral-500 mb-0.5">[${escapeHtml(seg.start)}] ${escapeHtml(seg.speaker)}</div>
         <div class="text-neutral-900">${escapeHtml(seg.text)}</div>
         ${session.translateEnabled ? (
@@ -1281,17 +1367,15 @@ function renderTranscriptDOM() {
     `);
   });
 
-  // 正在说话的实时流式临时句
   if (session.interimText) {
     parts.push(`
-      <div class="text-xs text-neutral-500 italic leading-5">
+      <div class="text-xs text-neutral-500 italic leading-5 break-words">
         <span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse mr-1.5 align-middle"></span>
         ${escapeHtml(session.interimText)}
       </div>
     `);
   }
 
-  // 刚进页暂无字幕时的轻量聆听提示
   if (parts.length === 0) {
     if (!session.liveTranscribe) {
       parts.push(`<div class="pt-10 text-center text-xs text-neutral-400">实时转录已关闭，正在后台静默录音...</div>`);
@@ -1322,22 +1406,64 @@ function renderTranscriptDOM() {
   if (session.autoScroll) {
     scrollBox.scrollTop = scrollBox.scrollHeight;
   }
+  requestAnimationFrame(updateCustomScrollbar);
 }
 
+/**
+ * 修复后的打点插入：采用纯行内 <span contenteditable="false"> + 尾随普通空格节点，
+ * 避免 flex 容器锁死光标，确保按物理 Enter 或虚拟 return 均能顺畅换行。
+ */
 function insertFlagChipIntoNotes(timeLabel) {
-  const chipHtml = `<div class="my-1 flex items-center gap-1.5"><span contenteditable="false" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-200 text-neutral-900 text-[11px] font-medium select-none">${svgFlag(11)}<span>${timeLabel}</span></span><span>&nbsp;</span></div>`;
-
   const editor = session.viewEl?.querySelector('#rec-notes-editor');
+  const notesScroll = session.viewEl?.querySelector('#rec-notes-scroll');
+
+  const chipHTML = `<span contenteditable="false" data-flag-chip="1" class="inline-flex items-center gap-0.5 px-1.5 h-[18px] leading-none mr-1 rounded bg-zinc-200/90 text-neutral-800 text-[11px] font-medium align-middle select-none">${svgFlag(10)}<span>${timeLabel}</span></span>`;
   if (editor) {
-    editor.insertAdjacentHTML('beforeend', chipHtml);
+    // 若编辑区已有文字且末尾不是换行，先自动另起一行放旗帜
+    const hasContent = (editor.innerText || '').trim().length > 0;
+    const lineDiv = document.createElement('div');
+    lineDiv.innerHTML = chipHTML;
+    const spaceNode = document.createTextNode('\u00A0');
+    lineDiv.appendChild(spaceNode);
+
+    if (!hasContent) {
+      editor.innerHTML = '';
+    }
+    editor.appendChild(lineDiv);
+
+    // 将光标稳稳落到旗帜后面的空格之后，方便立刻打字或按回车换行
+    if (session.notesOpen) {
+      editor.focus();
+      const range = document.createRange();
+      range.setStart(spaceNode, spaceNode.length);
+      range.collapse(true);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
     syncNotesFromDOM();
-    // 滚动到最新插入的旗帜处
-    editor.parentElement.scrollTop = editor.parentElement.scrollHeight;
+    if (notesScroll) notesScroll.scrollTop = notesScroll.scrollHeight;
   } else {
-    session.noteHtml += chipHtml;
+    session.noteHtml += `<div>${chipHTML}&nbsp;</div>`;
     session.notePlainText = `${session.notePlainText}\n[🚩 ${timeLabel}] `.trim();
   }
   updateNotesCounterDOM();
+}
+
+function insertNewLineAtCaret(editor) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) {
+    const div = document.createElement('div');
+    div.innerHTML = '<br>';
+    editor.appendChild(div);
+    return;
+  }
+  // 使用 insertParagraph / insertLineBreak 兼容不同光标位置
+  const ok = document.execCommand('insertParagraph', false);
+  if (!ok) {
+    document.execCommand('insertHTML', false, '<div><br></div>');
+  }
 }
 
 function syncNotesFromDOM() {
@@ -1359,36 +1485,85 @@ function updateNotesCounterDOM() {
   badge.textContent = labels.join(' · ');
 }
 
-function renderAttachmentsDOM() {
-  const row = session.viewEl?.querySelector('#rec-attachments-row');
-  if (!row) return;
-  if (session.attachments.length === 0) {
-    row.classList.add('hidden');
-    row.classList.remove('flex');
-    row.innerHTML = '';
-    return;
-  }
-
-  row.classList.remove('hidden');
-  row.classList.add('flex');
-  row.innerHTML = session.attachments.map((att) => `
-    <div class="relative w-16 h-16 rounded-lg overflow-hidden border border-black/10 shrink-0 group">
-      <img src="${att.dataUrl}" alt="${escapeAttr(att.name)}" class="w-full h-full object-cover" />
-      <span class="absolute left-0.5 bottom-0.5 px-1 rounded bg-black/65 text-white text-[9px]">${att.timeLabel}</span>
-      <button data-remove-att="${att.id}" class="absolute right-0.5 top-0.5 w-4 h-4 rounded-full bg-black/70 text-white text-[10px] leading-none flex items-center justify-center">×</button>
+function insertImageBlockIntoNotes(att) {
+  const editor = session.viewEl?.querySelector('#rec-notes-editor');
+  const notesScroll = session.viewEl?.querySelector('#rec-notes-scroll');
+  const blockHtml = `
+    <div contenteditable="false" data-att-block="${att.id}" class="my-1.5 inline-block relative w-28 h-20 rounded-lg overflow-hidden border border-black/10 bg-neutral-100 select-none align-top">
+      <img src="${att.dataUrl}" alt="${escapeAttr(att.name)}" class="w-full h-full object-cover block" />
+      <span class="absolute left-1 bottom-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[10px] leading-none">${att.timeLabel}</span>
+      <button type="button" data-remove-att="${att.id}" class="absolute right-1 top-1 w-5 h-5 rounded-full bg-black/70 hover:bg-black text-white text-xs leading-none flex items-center justify-center">×</button>
     </div>
-  `).join('');
+  `.trim();
 
-  row.querySelectorAll('[data-remove-att]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      session.attachments = session.attachments.filter((a) => a.id !== btn.dataset.removeAtt);
-      renderAttachmentsDOM();
-      updateNotesCounterDOM();
-    });
-  });
+  if (editor) {
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = blockHtml;
+    const nextLine = document.createElement('div');
+    nextLine.innerHTML = '<br>';
+
+    // 若光标在编辑区内，就在当前行之后另起一行插入；否则追加到末尾
+    let insertAfterNode = null;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editor.contains(sel.anchorNode)) {
+      let node = sel.anchorNode;
+      while (node && node.parentNode !== editor) {
+        node = node.parentNode;
+      }
+      if (node && node.parentNode === editor) insertAfterNode = node;
+    }
+
+    if (insertAfterNode) {
+      insertAfterNode.after(wrapper, nextLine);
+    } else {
+      editor.appendChild(wrapper);
+      editor.appendChild(nextLine);
+    }
+
+    // 光标自动落到图片下方的新行，继续打字自然往下走
+    editor.focus();
+    const range = document.createRange();
+    range.setStart(nextLine, 0);
+    range.collapse(true);
+    const selAfter = window.getSelection();
+    selAfter.removeAllRanges();
+    selAfter.addRange(range);
+
+    syncNotesFromDOM();
+    if (notesScroll) notesScroll.scrollTop = notesScroll.scrollHeight;
+  } else {
+    session.noteHtml += `<div>${blockHtml}</div><div><br></div>`;
+  }
+  updateNotesCounterDOM();
 }
 
-// ==================== 全局悬浮层（悬浮字幕 + 跨页录音指示器） ====================
+function renderAttachmentsDOM() {
+  // 图片已融入正文流并随 session.noteHtml 恢复，保留空函数兼容旧调用
+}
+
+// ==================== 全局悬浮层（Notta 风格悬浮字幕 + 全站统一左下角录音胶囊） ====================
+/*
+ * 【跨端架构备忘：当前为桌面网页 (PC Web) 模拟 vs 未来手机原生 App (iOS / Android) 实现方案】
+ * -------------------------------------------------------------------------
+ * 1. 悬浮字幕窗（应用内 -> 跨应用系统级悬浮）：
+ *    - 当前桌面网页模拟：使用固定定位 Portal 浮在 384×874 手机画布内；交互采用「三区物理隔离」防冲突：
+ *      ① 顶部细横条 (#hynote-fc-drag-handle)：鼠标按住拖动移动位置，拖至左右边缘自动贴边收起；
+ *      ② 中间字幕区 (#hynote-fc-body)：鼠标滚轮或触控单指上下滑，纯滚动历史字幕（控制层始终 pointer-events-none 不拦截滚动）；
+ *      ③ 底部左右双角 (#hynote-fc-resize-bl / br)：鼠标拖拽自由缩放宽高（锁定在 MIN/MAX 范围内，绝不随字数自行变形）。
+ *    - 未来手机原生 App 落地：
+ *      · Android：申请 SYSTEM_ALERT_WINDOW 悬浮窗权限，使用 WindowManager 挂载跨应用浮窗；
+ *        支持「双指捏合 (ScaleGestureDetector)」+ 底部双角缩放、顶部抓手拖移与贴边吸顶、中间区域单指纵向滚动。
+ *      · iOS：因系统限制无法直接叠在其他 App 上方，需采用 Picture-in-Picture (画中画 AVPictureInPictureController)
+ *        将实时字幕渲染为视频帧实现跨应用悬浮；App 内部仍沿用本套三区手势隔离浮窗。
+ *
+ * 2. 后台录音保活与状态指示（应用内胶囊 -> 系统级常驻通知/灵动岛）：
+ *    - 当前桌面网页模拟：通过模块级单例 session 保持 MediaRecorder 不断流；离开录音页后在左下角（left-8 bottom-[9px]，
+ *      宽 96px 高 30px 圆角矩形，1:1 重合主页「录音」按钮位置）全站常驻显示，并区分「录音中(粉底红点闪烁)」与「已暂停(灰底双竖线)」。
+ *    - 未来手机原生 App 落地：
+ *      · Android：开启 Foreground Service (麦克风类型前台服务) + 顶部常驻通知栏显示实时计时与暂停/结束快捷操作；
+ *      · iOS：开启 Audio Background Mode + Live Activities (灵动岛 / 锁屏实时活动) 展示录音状态与波形，切去微信/浏览器或锁屏均不中断。
+ * =========================================================================
+ */
 
 function ensurePortalMounted() {
   if (!session.portalRoot) {
@@ -1396,34 +1571,46 @@ function ensurePortalMounted() {
     portal.id = 'hynote-recording-portal';
     portal.style.cssText = 'position:fixed;pointer-events:none;z-index:9999;overflow:hidden;';
     portal.innerHTML = `
-      <!-- A. 可拖拽深色悬浮字幕窗（参考 Notta，跨页常驻） -->
-      <div id="hynote-float-caption" class="hidden absolute pointer-events-auto rounded-2xl bg-neutral-950/85 backdrop-blur-md text-white shadow-2xl border border-white/15 flex flex-col overflow-hidden" style="width:248px;">
-        <div id="hynote-fc-drag" class="h-7 px-2.5 flex items-center justify-between bg-white/5 cursor-grab active:cursor-grabbing touch-none shrink-0">
-          <div class="flex items-center gap-1.5 text-[10px] text-white/75">
-            <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
-            <span>悬浮字幕</span>
-          </div>
-          <div class="flex items-center gap-1">
-            <button id="hynote-fc-size" title="切换大小" class="w-5 h-5 rounded hover:bg-white/15 flex items-center justify-center text-white/80">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2h4v4M6 14H2v-4M14 2l-5 5M2 14l5-5"/></svg>
-            </button>
-            <button id="hynote-fc-close" title="关闭悬浮字幕" class="w-5 h-5 rounded hover:bg-white/15 flex items-center justify-center text-white/80 text-xs">×</button>
-          </div>
+      <!-- A1. Notta 风格固定尺寸悬浮字幕窗（三区手势隔离：顶条拖移、中间纯滚字幕、底双角缩放） -->
+      <div id="hynote-float-caption" class="hidden absolute pointer-events-auto rounded-2xl text-white shadow-2xl border border-white/15 overflow-hidden select-none flex flex-col" style="width:230px;height:126px;background-color:#0B0B0D;">
+        <!-- 顶部专用拖拽条（按住这里移动位置或拖到边缘收起） -->
+        <div id="hynote-fc-drag-handle" title="按住拖动位置，拖至左右边缘自动收起" class="w-full h-5 shrink-0 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none">
+          <span class="w-9 h-1 rounded-full bg-white/30"></span>
         </div>
-        <div id="hynote-fc-body" class="px-3 py-2 text-[12px] leading-5 max-h-[112px] overflow-y-auto space-y-1.5"></div>
+
+        <!-- 中间字幕区（支持滚轮与单指上下滑动，绝不被拖动或遮罩拦截） -->
+        <div id="hynote-fc-body" class="hynote-hide-scrollbar flex-1 min-h-0 px-3.5 pt-0.5 pb-3 text-[12px] leading-5 overflow-y-auto break-words cursor-default space-y-1.5"></div>
+
+        <!-- 极简控制层：外框永远 pointer-events-none 不拦截滚轮，仅显示时放开两个按钮的点击 -->
+        <div id="hynote-fc-overlay" class="opacity-0 pointer-events-none transition-opacity duration-150 absolute inset-0 flex items-center justify-center">
+          <button id="hynote-fc-return" title="返回录音界面" class="pointer-events-none w-9 h-9 rounded-full bg-black/65 hover:bg-black/85 border border-white/20 text-white flex items-center justify-center shadow-lg active:scale-95 transition">
+            ${svgFourCornerReturn()}
+          </button>
+          <button id="hynote-fc-close" title="关闭悬浮字幕" class="pointer-events-none absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 hover:bg-black/85 border border-white/20 text-white flex items-center justify-center text-sm leading-none active:scale-95 transition">×</button>
+        </div>
+
+        <!-- 底部左下角缩放手柄 -->
+        <div id="hynote-fc-resize-bl" title="拖拽调整大小" class="absolute left-0 bottom-0 w-6 h-6 cursor-nesw-resize touch-none flex items-end justify-start p-1.5 opacity-65 hover:opacity-100">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 2V6.5C1.5 7.6 2.4 8.5 3.5 8.5H8" stroke="white" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </div>
+
+        <!-- 底部右下角缩放手柄 -->
+        <div id="hynote-fc-resize-br" title="拖拽调整大小" class="absolute right-0 bottom-0 w-6 h-6 cursor-nwse-resize touch-none flex items-end justify-end p-1.5 opacity-65 hover:opacity-100">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M8.5 2V6.5C8.5 7.6 7.6 8.5 6.5 8.5H2" stroke="white" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </div>
       </div>
 
-      <!-- B. 跨页后台录音指示器（在主页时：左下角录音中胶囊；在其他页面时：可拖拽悬浮红点计时球） -->
-      <div id="hynote-bg-home-pill" class="hidden absolute left-4 bottom-[22px] pointer-events-auto cursor-pointer h-11 px-4 rounded-full bg-rose-50 border border-rose-200 shadow-lg flex items-center gap-2 text-rose-600 hover:bg-rose-100 active:scale-95 transition">
-        <span class="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse"></span>
-        <span id="hynote-bg-home-time" class="text-[13px] font-bold tabular-nums">00:00</span>
-        <span class="text-[11px] font-medium text-rose-500">录音中</span>
-      </div>
+      <!-- A2. 贴边收起态小黑条（点击弹回原位） -->
+      <button id="hynote-fc-docked-tab" title="点击展开悬浮字幕" class="hidden absolute pointer-events-auto text-white shadow-xl border border-white/15 flex flex-col items-center justify-center gap-1 active:scale-95 transition" style="width:26px;height:68px;background-color:#0B0B0D;">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span class="w-[3px] h-6 rounded-full bg-white/60"></span>
+      </button>
 
-      <div id="hynote-bg-float-orb" class="hidden absolute pointer-events-auto cursor-grab active:cursor-grabbing touch-none h-10 px-3 rounded-full bg-red-600 text-white shadow-[0_6px_20px_rgba(220,38,38,0.45)] border-2 border-white flex items-center gap-1.5 select-none">
-        <span class="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-        <span id="hynote-bg-orb-time" class="text-xs font-bold tabular-nums">00:00</span>
-      </div>
+      <!-- B. 全站统一左下角后台录音胶囊（1:1 精准重合主页「录音」按钮位置与尺寸，区分录音中/已暂停双形态） -->
+      <button id="hynote-bg-rec-pill" title="点击返回录音界面" class="hidden absolute left-8 bottom-[9px] w-24 h-[30px] pointer-events-auto cursor-pointer rounded-xl flex items-center justify-center gap-1.5 active:scale-95 transition">
+        <span id="hynote-bg-rec-icon" class="shrink-0 flex items-center justify-center"></span>
+        <span id="hynote-bg-rec-time" class="text-xs font-bold tabular-nums leading-none">00:00</span>
+      </button>
     `;
     document.body.appendChild(portal);
     session.portalRoot = portal;
@@ -1445,75 +1632,192 @@ function syncPortalBounds() {
   session.portalRoot.style.height = `${rect.height}px`;
 }
 
+function flashFloatingCaptionControls(persist = false) {
+  const p = session.portalRoot;
+  const overlay = p?.querySelector('#hynote-fc-overlay');
+  const btnReturn = p?.querySelector('#hynote-fc-return');
+  const btnClose = p?.querySelector('#hynote-fc-close');
+  if (!overlay) return;
+
+  clearTimeout(session.floatingCaptionControlsTimer);
+  session.floatingCaptionControlsVisible = true;
+  // 保持外层 overlay 永远为 pointer-events-none，确保鼠标滚轮与触控滚动畅通无阻
+  overlay.classList.remove('opacity-0');
+  overlay.classList.add('opacity-100');
+  btnReturn?.classList.replace('pointer-events-none', 'pointer-events-auto');
+  btnClose?.classList.replace('pointer-events-none', 'pointer-events-auto');
+
+  if (!persist) {
+    session.floatingCaptionControlsTimer = setTimeout(() => {
+      hideFloatingCaptionControls();
+    }, 2600);
+  }
+}
+
+function hideFloatingCaptionControls() {
+  const p = session.portalRoot;
+  const overlay = p?.querySelector('#hynote-fc-overlay');
+  const btnReturn = p?.querySelector('#hynote-fc-return');
+  const btnClose = p?.querySelector('#hynote-fc-close');
+  if (!overlay) return;
+
+  session.floatingCaptionControlsVisible = false;
+  overlay.classList.add('opacity-0');
+  overlay.classList.remove('opacity-100');
+  btnReturn?.classList.replace('pointer-events-auto', 'pointer-events-none');
+  btnClose?.classList.replace('pointer-events-auto', 'pointer-events-none');
+}
+
 function bindPortalEvents() {
   const p = session.portalRoot;
   if (!p) return;
 
-  // 1. 悬浮字幕窗拖拽 & 大小切换 & 关闭
   const fcBox = p.querySelector('#hynote-float-caption');
-  const fcDrag = p.querySelector('#hynote-fc-drag');
+  const fcDragHandle = p.querySelector('#hynote-fc-drag-handle');
   const fcBody = p.querySelector('#hynote-fc-body');
+  const fcDocked = p.querySelector('#hynote-fc-docked-tab');
+  const resizeBL = p.querySelector('#hynote-fc-resize-bl');
+  const resizeBR = p.querySelector('#hynote-fc-resize-br');
 
-  makeElementDraggable(fcBox, fcDrag, session.floatingCaptionPos);
-
-  p.querySelector('#hynote-fc-size').addEventListener('click', () => {
-    session.floatingCaptionExpanded = !session.floatingCaptionExpanded;
-    fcBox.style.width = session.floatingCaptionExpanded ? '340px' : '248px';
-    fcBody.style.maxHeight = session.floatingCaptionExpanded ? '200px' : '112px';
+  // 鼠标移入显示控制按钮，移出隐藏；轻点字幕区也可切换控制按钮（方便手机触控）
+  fcBox.addEventListener('pointerenter', () => flashFloatingCaptionControls(true));
+  fcBox.addEventListener('pointerleave', () => hideFloatingCaptionControls());
+  fcBody.addEventListener('click', () => {
+    if (session.floatingCaptionControlsVisible) hideFloatingCaptionControls();
+    else flashFloatingCaptionControls();
   });
 
-  p.querySelector('#hynote-fc-close').addEventListener('click', () => {
+  // 正中四角返回按钮 & 右上角关闭按钮
+  p.querySelector('#hynote-fc-return').addEventListener('click', (e) => {
+    e.stopPropagation();
+    session.ctx?.navigate?.('recording');
+  });
+
+  p.querySelector('#hynote-fc-close').addEventListener('click', (e) => {
+    e.stopPropagation();
     session.floatingCaptionOpen = false;
+    session.floatingCaptionDocked = null;
     syncAllDynamicUI();
     updatePortalWidgets();
   });
 
-  // 2. 主页左下角「正在录音」胶囊：点击回到录音页
-  p.querySelector('#hynote-bg-home-pill').addEventListener('click', () => {
-    session.ctx?.navigate?.('recording');
+  // 贴边小黑条点击弹回
+  fcDocked.addEventListener('click', () => {
+    const shellW = session.portalRoot?.clientWidth || 384;
+    if (session.floatingCaptionDocked === 'left') {
+      session.floatingCaptionPos.x = 12;
+    } else if (session.floatingCaptionDocked === 'right') {
+      session.floatingCaptionPos.x = Math.max(8, shellW - session.floatingCaptionSize.w - 12);
+    }
+    session.floatingCaptionDocked = null;
+    updatePortalWidgets();
+    flashFloatingCaptionControls();
   });
 
-  // 3. 其他页面的悬浮红点球：支持拖拽，轻点回到录音页
-  const orb = p.querySelector('#hynote-bg-float-orb');
-  makeElementDraggable(orb, orb, session.floatingOrbPos, () => {
-    session.ctx?.navigate?.('recording');
-  });
-}
-
-function makeElementDraggable(targetEl, handleEl, posObj, onPureClick = null) {
-  let startX = 0;
-  let startY = 0;
+  // 仅按住顶部拖拽条时触发窗口移动 + 贴边收起（与中间字幕滚动彻底隔离）
+  let dragStartX = 0;
+  let dragStartY = 0;
   let origX = 0;
   let origY = 0;
-  let moved = false;
 
-  const onMove = (e) => {
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
-    const maxW = (session.portalRoot?.clientWidth || 384) - targetEl.offsetWidth - 8;
-    const maxH = (session.portalRoot?.clientHeight || 874) - targetEl.offsetHeight - 8;
-    posObj.x = Math.max(8, Math.min(maxW, origX + dx));
-    posObj.y = Math.max(46, Math.min(maxH, origY + dy));
-    targetEl.style.left = `${posObj.x}px`;
-    targetEl.style.top = `${posObj.y}px`;
+  const onFcMove = (e) => {
+    const dx = e.clientX - dragStartX;
+    const dy = e.clientY - dragStartY;
+    const shellW = session.portalRoot?.clientWidth || 384;
+    const shellH = session.portalRoot?.clientHeight || 874;
+    session.floatingCaptionPos.x = Math.max(-56, Math.min(shellW - session.floatingCaptionSize.w + 56, origX + dx));
+    session.floatingCaptionPos.y = Math.max(46, Math.min(shellH - session.floatingCaptionSize.h - 12, origY + dy));
+    fcBox.style.left = `${session.floatingCaptionPos.x}px`;
+    fcBox.style.top = `${session.floatingCaptionPos.y}px`;
   };
 
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    if (!moved && onPureClick) onPureClick();
+  const onFcUp = () => {
+    window.removeEventListener('pointermove', onFcMove);
+    window.removeEventListener('pointerup', onFcUp);
+    window.removeEventListener('pointercancel', onFcUp);
+
+    const shellW = session.portalRoot?.clientWidth || 384;
+    if (session.floatingCaptionPos.x <= 4) {
+      session.floatingCaptionDocked = 'left';
+      updatePortalWidgets();
+    } else if (session.floatingCaptionPos.x + session.floatingCaptionSize.w >= shellW - 4) {
+      session.floatingCaptionDocked = 'right';
+      updatePortalWidgets();
+    }
   };
 
-  handleEl.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('button')) return;
-    moved = false;
-    startX = e.clientX;
-    startY = e.clientY;
-    origX = posObj.x;
-    origY = posObj.y;
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  fcDragHandle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    origX = session.floatingCaptionPos.x;
+    origY = session.floatingCaptionPos.y;
+    window.addEventListener('pointermove', onFcMove);
+    window.addEventListener('pointerup', onFcUp);
+    window.addEventListener('pointercancel', onFcUp);
+  });
+
+  // 底部双角缩放
+  const bindCornerResize = (handleEl, corner) => {
+    let rStartX = 0;
+    let rStartY = 0;
+    let startW = 0;
+    let startH = 0;
+    let startX = 0;
+    let startRight = 0;
+
+    const onRMove = (e) => {
+      const dx = e.clientX - rStartX;
+      const dy = e.clientY - rStartY;
+      const shellW = session.portalRoot?.clientWidth || 384;
+      const shellH = session.portalRoot?.clientHeight || 874;
+
+      const maxHAllowed = Math.min(FC_MAX_H, shellH - session.floatingCaptionPos.y - 12);
+      const nextH = Math.max(FC_MIN_H, Math.min(maxHAllowed, startH + dy));
+      session.floatingCaptionSize.h = nextH;
+
+      if (corner === 'br') {
+        const maxWAllowed = Math.min(FC_MAX_W, shellW - startX - 8);
+        session.floatingCaptionSize.w = Math.max(FC_MIN_W, Math.min(maxWAllowed, startW + dx));
+      } else {
+        const maxWAllowed = Math.min(FC_MAX_W, startRight - 8);
+        const nextW = Math.max(FC_MIN_W, Math.min(maxWAllowed, startW - dx));
+        session.floatingCaptionSize.w = nextW;
+        session.floatingCaptionPos.x = startRight - nextW;
+      }
+
+      fcBox.style.left = `${session.floatingCaptionPos.x}px`;
+      fcBox.style.width = `${session.floatingCaptionSize.w}px`;
+      fcBox.style.height = `${session.floatingCaptionSize.h}px`;
+    };
+
+    const onRUp = () => {
+      window.removeEventListener('pointermove', onRMove);
+      window.removeEventListener('pointerup', onRUp);
+      window.removeEventListener('pointercancel', onRUp);
+    };
+
+    handleEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      rStartX = e.clientX;
+      rStartY = e.clientY;
+      startW = session.floatingCaptionSize.w;
+      startH = session.floatingCaptionSize.h;
+      startX = session.floatingCaptionPos.x;
+      startRight = startX + startW;
+      window.addEventListener('pointermove', onRMove);
+      window.addEventListener('pointerup', onRUp);
+      window.addEventListener('pointercancel', onRUp);
+    });
+  };
+
+  bindCornerResize(resizeBL, 'bl');
+  bindCornerResize(resizeBR, 'br');
+
+  // 全站统一左下角后台录音胶囊：点击回到录音页
+  p.querySelector('#hynote-bg-rec-pill').addEventListener('click', () => {
+    session.ctx?.navigate?.('recording');
   });
 }
 
@@ -1529,13 +1833,7 @@ function bindGlobalHashWatcher() {
 }
 
 function isOnRecordingRoute() {
-  const hash = (window.location.hash || '').split('?')[0];
-  return hash === '#recording';
-}
-
-function isOnHomeRoute() {
-  const hash = (window.location.hash || '').split('?')[0];
-  return hash === '' || hash === '#' || hash === '#home';
+  return Boolean(document.getElementById('rec-root'));
 }
 
 function updatePortalWidgets() {
@@ -1543,28 +1841,51 @@ function updatePortalWidgets() {
   syncPortalBounds();
 
   const fcBox = session.portalRoot.querySelector('#hynote-float-caption');
-  const homePill = session.portalRoot.querySelector('#hynote-bg-home-pill');
-  const floatOrb = session.portalRoot.querySelector('#hynote-bg-float-orb');
+  const fcDocked = session.portalRoot.querySelector('#hynote-fc-docked-tab');
+  const bgPill = session.portalRoot.querySelector('#hynote-bg-rec-pill');
+  const bgIcon = session.portalRoot.querySelector('#hynote-bg-rec-icon');
 
-  // 1. 悬浮字幕窗（开启即跨页常驻）
+  // 1. 悬浮字幕窗
   const showFC = session.active && session.floatingCaptionOpen;
-  fcBox.classList.toggle('hidden', !showFC);
-  if (showFC) {
+  if (showFC && session.floatingCaptionDocked) {
+    fcBox.classList.add('hidden');
+    fcDocked.classList.remove('hidden');
+    fcDocked.style.top = `${Math.max(60, session.floatingCaptionPos.y + 18)}px`;
+    if (session.floatingCaptionDocked === 'left') {
+      fcDocked.style.left = '0px';
+      fcDocked.style.right = 'auto';
+      fcDocked.style.borderRadius = '0 12px 12px 0';
+    } else {
+      fcDocked.style.left = 'auto';
+      fcDocked.style.right = '0px';
+      fcDocked.style.borderRadius = '12px 0 0 12px';
+    }
+  } else if (showFC) {
+    fcDocked.classList.add('hidden');
+    fcBox.classList.remove('hidden');
     fcBox.style.left = `${session.floatingCaptionPos.x}px`;
     fcBox.style.top = `${session.floatingCaptionPos.y}px`;
+    fcBox.style.width = `${session.floatingCaptionSize.w}px`;
+    fcBox.style.height = `${session.floatingCaptionSize.h}px`;
     renderFloatingCaptionContent();
+  } else {
+    fcBox.classList.add('hidden');
+    fcDocked.classList.add('hidden');
   }
 
-  // 2. 跨页录音指示器（仅在离开 #recording 时显示）
-  const showBg = session.active && !isOnRecordingRoute();
-  const onHome = isOnHomeRoute();
+  // 2. 全站统一左下角后台录音胶囊（仅离开录音页时显示；录音中 vs 已暂停 双形态强区分）
+  const showBgPill = session.active && !isOnRecordingRoute();
+  bgPill.classList.toggle('hidden', !showBgPill);
 
-  homePill.classList.toggle('hidden', !(showBg && onHome));
-  floatOrb.classList.toggle('hidden', !(showBg && !onHome));
-
-  if (showBg && !onHome) {
-    floatOrb.style.left = `${session.floatingOrbPos.x}px`;
-    floatOrb.style.top = `${session.floatingOrbPos.y}px`;
+  if (showBgPill) {
+    const isPaused = session.status === 'paused';
+    if (isPaused) {
+      bgPill.className = 'absolute left-8 bottom-[9px] w-24 h-[30px] pointer-events-auto cursor-pointer rounded-xl bg-neutral-200 border border-neutral-300 text-neutral-700 shadow-[0px_2px_8px_0px_rgba(0,0,0,0.08)] flex items-center justify-center gap-1.5 hover:bg-neutral-300/80 active:scale-95 transition';
+      bgIcon.innerHTML = `<svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1.5" width="3" height="9" rx="0.8"/><rect x="7" y="1.5" width="3" height="9" rx="0.8"/></svg>`;
+    } else {
+      bgPill.className = 'absolute left-8 bottom-[9px] w-24 h-[30px] pointer-events-auto cursor-pointer rounded-xl bg-rose-100 border border-rose-200 text-rose-600 shadow-[0px_2px_8px_0px_rgba(225,29,72,0.16)] flex items-center justify-center gap-1.5 hover:bg-rose-200/80 active:scale-95 transition';
+      bgIcon.innerHTML = `<span class="w-2 h-2 rounded-full bg-red-600 animate-pulse"></span>`;
+    }
   }
 
   updatePortalTimerText();
@@ -1573,18 +1894,18 @@ function updatePortalWidgets() {
 function updatePortalTimerText() {
   if (!session.portalRoot || !session.active) return;
   const label = formatShortTime(Math.floor(session.elapsedMs / 1000));
-  const hTime = session.portalRoot.querySelector('#hynote-bg-home-time');
-  const oTime = session.portalRoot.querySelector('#hynote-bg-orb-time');
-  if (hTime) hTime.textContent = label;
-  if (oTime) oTime.textContent = label;
+  const el = session.portalRoot.querySelector('#hynote-bg-rec-time');
+  if (el) el.textContent = label;
 }
 
 function renderFloatingCaptionContent() {
   const body = session.portalRoot?.querySelector('#hynote-fc-body');
   if (!body || !session.floatingCaptionOpen) return;
 
-  const recent = session.transcript.slice(-3);
-  const rows = recent.map((s) => `
+  // 若用户正在往上翻看历史字幕，不强行拉回底部；贴近底部时自动跟随最新字幕
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight <= 28;
+
+  const rows = session.transcript.map((s) => `
     <div>
       <div class="text-white/95">${escapeHtml(s.text)}</div>
       ${session.translateEnabled && s.translation ? `<div class="text-emerald-300/90 text-[11px]">${escapeHtml(s.translation)}</div>` : ''}
@@ -1596,14 +1917,16 @@ function renderFloatingCaptionContent() {
   }
 
   if (rows.length === 0) {
-    rows.push(`<div class="text-white/50 text-[11px]">等待语音输入中...</div>`);
+    rows.push(`<div class="text-white/50 text-[11px]">正在聆听实时语音...</div>`);
   }
 
   body.innerHTML = rows.join('');
-  body.scrollTop = body.scrollHeight;
+  if (nearBottom) {
+    body.scrollTop = body.scrollHeight;
+  }
 }
 
-// ==================== 工具函数与图标 SVG ====================
+// ==================== 工具函数与 SVG ====================
 
 function formatTimer(ms) {
   const totalMs = Math.max(0, Math.floor(ms || 0));
@@ -1667,12 +1990,7 @@ function svgSwitch(on, compact) {
   const cx = on ? w - r - 1.5 : r + 1.5;
   const cy = h / 2;
   const bg = on ? '#34C759' : '#D1D5DB';
-  return `
-    <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none">
-      <rect width="${w}" height="${h}" rx="${h / 2}" fill="${bg}"/>
-      <circle cx="${cx}" cy="${cy}" r="${r}" fill="white"/>
-    </svg>
-  `;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none"><rect width="${w}" height="${h}" rx="${h / 2}" fill="${bg}"/><circle cx="${cx}" cy="${cy}" r="${r}" fill="white"/></svg>`;
 }
 
 function svgMinimize() {
@@ -1700,7 +2018,11 @@ function svgPen() {
 }
 
 function svgFloatingCaptionIcon() {
-  return `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 11h4M13 11h4M7 15h6M15 15h2"/></svg>`;
+  return `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="M6.5 10.5h4.5M13.5 10.5h4M6.5 14.5h6.5M15.5 14.5h2"/></svg>`;
+}
+
+function svgFourCornerReturn() {
+  return `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V3h5M17 8V3h-5M3 12v5h5M17 12v5h-5"/></svg>`;
 }
 
 function svgArrowDownSmall() {

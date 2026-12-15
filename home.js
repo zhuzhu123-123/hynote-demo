@@ -49,7 +49,7 @@ const ICONS = {
   chevronDown: `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 6L8 10L12 6" stroke-width="1.66667" stroke-linecap="round" stroke-linejoin="round" stroke="#1E1E1E"/></svg>`,
   sortArrows: `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12.25 9.33337L9.91665 11.6667L7.58331 9.33337" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#6B7280"/><path d="M9.91669 11.6667V2.33337" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#6B7280"/><path d="M1.75 4.66671L4.08333 2.33337L6.41667 4.66671" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#6B7280"/><path d="M4.08331 2.33337V11.6667" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#6B7280"/></svg>`,
   cardRedDot: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="6" cy="6" r="5" fill="#FF383C"/></svg>`,
-  starFilled: `<svg width="19" height="18" viewBox="0 0 19 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.22943 1.33765L11.668 6.27794L17.1213 7.07501L13.1753 10.9183L14.1066 16.3479L9.22943 13.7831L4.35227 16.3479L5.28351 10.9183L1.33759 7.07501L6.79085 6.27794L9.22943 1.33765Z" fill="#FFCC00" stroke-width="1.9824" stroke-linecap="round" stroke-linejoin="round" stroke="#FFCC00"/></svg>`,
+  cardBlueDot: `<svg width="8" height="8" viewBox="0 0 8 8" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="4" cy="4" r="3.5" fill="#3B82F6"/></svg>`,  starFilled: `<svg width="19" height="18" viewBox="0 0 19 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.22943 1.33765L11.668 6.27794L17.1213 7.07501L13.1753 10.9183L14.1066 16.3479L9.22943 13.7831L4.35227 16.3479L5.28351 10.9183L1.33759 7.07501L6.79085 6.27794L9.22943 1.33765Z" fill="#FFCC00" stroke-width="1.9824" stroke-linecap="round" stroke-linejoin="round" stroke="#FFCC00"/></svg>`,
   starOutline: `<svg width="19" height="18" viewBox="0 0 19 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.22943 1.33765L11.668 6.27794L17.1213 7.07501L13.1753 10.9183L14.1066 16.3479L9.22943 13.7831L4.35227 16.3479L5.28351 10.9183L1.33759 7.07501L6.79085 6.27794L9.22943 1.33765Z" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke="#D1D5DB"/></svg>`,
   todoSquare: `<svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 1.5H9.5C10.0523 1.5 10.5 1.94772 10.5 2.5V9.5C10.5 10.0523 10.0523 10.5 9.5 10.5H2.5C1.94772 10.5 1.5 10.0523 1.5 9.5V2.5C1.5 1.94772 1.94772 1.5 2.5 1.5Z" stroke-width="1.18" stroke-linecap="round" stroke-linejoin="round" stroke="#FF383C"/></svg>`,
   folderIcon: `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 4.5C2 3.67157 2.67157 3 3.5 3H6.2C6.59782 3 6.97936 3.15804 7.26066 3.43934L8.32132 4.5H12.5C13.3284 4.5 14 5.17157 14 6V11.5C14 12.3284 13.3284 13 12.5 13H3.5C2.67157 13 2 12.3284 2 11.5V4.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M2 7H14" stroke="currentColor" stroke-width="1.3"/></svg>`,
@@ -274,9 +274,10 @@ function renderNoteCard(note, db) {
         <div class="flex justify-start items-center gap-2 min-w-0">
           <div class="flex justify-start items-center gap-2 min-w-0">
             <span class="w-4 h-4 shrink-0 flex items-center justify-center">${typeIcon}</span>
+            ${note.isUnread ? `<span class="shrink-0 flex items-center" title="未读">${ICONS.cardBlueDot}</span>` : ''}
             <div class="text-gray-900 text-base font-bold font-['Noto_Sans_SC'] truncate">${escapeHtml(note.title)}</div>
           </div>
-          ${note.hasRedDot ? `<span class="shrink-0 flex items-center">${ICONS.cardRedDot}</span>` : ''}
+          ${note.pendingTodoCount > 0 ? `<span class="shrink-0 flex items-center">${ICONS.cardRedDot}</span>` : ''}
         </div>
         <button
           data-star-id="${escapeHtml(note.id)}"
@@ -635,8 +636,13 @@ function bindHomeEvents(container, ctx, folders) {
   });
 
   container.querySelectorAll('.note-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      navigate('note-detail', { noteId: card.dataset.noteId });
+    card.addEventListener('click', async () => {
+      const noteId = card.dataset.noteId;
+      const existing = await db.getNoteById(noteId);
+      if (existing && existing.isUnread) {
+        await db.saveNote({ ...existing, isUnread: false, updatedAt: existing.updatedAt });
+      }
+      navigate('note-detail', { noteId });
     });
   });
 

@@ -146,6 +146,7 @@ export async function saveNote(note) {
     folderId: note.folderId ?? null,
     isStarred: Boolean(note.isStarred),
     hasRedDot: Boolean(note.hasRedDot),
+    isUnread: Boolean(note.isUnread),
     audioId: note.audioId ?? null,
     duration: note.duration ?? 0,
     transcript: note.transcript || [],
